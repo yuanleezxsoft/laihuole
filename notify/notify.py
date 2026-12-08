@@ -1079,7 +1079,7 @@ class App:
         top.resizable(False, False)
         self._raise_front(top)
         ttk.Label(top, text='一机一码注册', font=('Microsoft YaHei', 12, 'bold')).pack(pady=(12, 6))
-        ttk.Label(top, text='本机机器码（发给管理员获取注册码）：', foreground='gray').pack()
+        ttk.Label(top, text='本机机器码（发给软件作者获取注册码）：', foreground='gray').pack()
         mc_frame = ttk.Frame(top); mc_frame.pack(fill=tk.X, padx=20, pady=4)
         mc_entry = ttk.Entry(mc_frame, font=('Consolas', 11))
         mc_entry.insert(0, self.machine)
