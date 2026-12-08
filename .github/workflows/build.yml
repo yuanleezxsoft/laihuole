@@ -1,0 +1,43 @@
+name: 编译三端 Windows 程序
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'build_ci.py'
+      - 'notify/**'
+      - 'server/**'
+      - 'cailaixiu/**'
+      - '.github/workflows/build.yml'
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 设置 Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: 'x64'
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyinstaller==6.11.1
+          pip install requests flask pillow
+          pip install pysimplegui
+          pip install psutil pyautogui peewee qrcode
+
+      - name: 编译三端
+        run: python build_ci.py
+
+      - name: 上传编译产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: 工单报修系统-三端exe
+          path: artifacts/*.exe
+          if-no-files-found: error
