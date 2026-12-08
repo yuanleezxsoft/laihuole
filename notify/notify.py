@@ -976,7 +976,7 @@ class App:
         if self.registered:
             self.lic_status.configure(text='● 已注册（授权有效）', foreground='green')
         else:
-            self.lic_status.configure(text='● 未注册 — 请点「注册」，把机器码发给管理员获取注册码',
+            self.lic_status.configure(text='● 未注册 — 请把机器码发给软件作者获取注册码',
                                       foreground='red')
         self._update_start_state()
         if hasattr(self, 'btn_panel'):
