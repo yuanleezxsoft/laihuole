@@ -25,15 +25,21 @@ jobs:
           architecture: 'x64'
 
       - name: 安装依赖
+        shell: bash
         run: |
+          set -e
           python -m pip install --upgrade pip
           pip install pyinstaller==6.11.1
           pip install requests flask pillow
-          pip install pysimplegui==4.60.6
+          pip install "pysimplegui==4.60.5.1"
           pip install psutil pyautogui peewee qrcode
+          python -c "import PySimpleGUI, flask, pyautogui, peewee, qrcode, PIL; print('imports OK', PySimpleGUI.__version__)"
 
       - name: 编译三端
-        run: python build_ci.py
+        shell: bash
+        run: |
+          set -e
+          python build_ci.py
         env:
           PYTHONIOENCODING: utf-8
           PYTHONUTF8: '1'

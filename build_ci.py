@@ -78,6 +78,7 @@ run(PYI + [
     '--icon', 'app.ico',
     '--add-data', 'app.ico;.',
     '--add-data', 'config.ini;.',
+    '--hidden-import', 'PySimpleGUI',
     '--hidden-import', 'pyautogui',
     '--hidden-import', 'peewee',
     '--hidden-import', 'PIL',
