@@ -103,7 +103,7 @@ class ServerApp:
         top.transient(self.root)
         ttk.Label(top, text='工单服务端 一机一码注册',
                   font=('Microsoft YaHei', 12, 'bold')).pack(pady=(12, 6))
-        ttk.Label(top, text='本机机器码（发给管理员获取服务端专用注册码）：',
+        ttk.Label(top, text='本机机器码（发给软件作者获取服务端专用注册码）：',
                   foreground='gray').pack()
         mc = ttk.Frame(top)
         mc.pack(fill=tk.X, padx=20, pady=4)
@@ -200,7 +200,7 @@ class ServerApp:
         ttk.Button(logf, text='清空日志', command=self._clear_log).pack(anchor=tk.E, pady=(4, 0))
 
         self._update_ui()
-        self._log('服务尚未启动。请把上面的机器码发给管理员获取注册码。'
+        self._log('服务尚未启动。请把上面的机器码发给软件作者获取注册码。'
                   if not self.registered else '授权有效，点击「启动」运行服务。')
 
     def _badge_file(self):
