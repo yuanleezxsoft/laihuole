@@ -248,7 +248,7 @@ class ServerApp:
     def _update_ui(self):
         self.lic_status.configure(
             text='● 已注册（授权有效）' if self.registered
-            else '● 未注册 — 请把机器码发给管理员获取注册码',
+            else '● 未注册 — 请把机器码发给软件作者获取注册码',
             foreground='green' if self.registered else 'red')
         # 授权徽标：仅注册状态显示
         if getattr(self, '_badge_lbl', None) is not None:
