@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>工单提示音 · 主窗口改版效果图（第三稿）</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; padding:28px 20px 60px; background:linear-gradient(135deg,#eef1f5,#dfe4ea); font-family:"Microsoft YaHei","Segoe UI",sans-serif; color:#1f2430; }
+  .page { max-width:940px; margin:0 auto; }
+  .page > h1 { font-size:22px; margin:0 0 6px; }
+  .page > .lead { font-size:13px; color:#5a6270; margin:0 0 26px; line-height:1.6; }
+  .sec { margin:0 0 34px; }
+  .sec h3 { font-size:16px; margin:0 0 5px; color:#16324f; }
+  .sec .desc { font-size:12.5px; color:#5a6270; margin:0 0 12px; line-height:1.6; }
+  /* 模拟 Windows 窗口 */
+  .win { width:640px; max-width:100%; background:#f0f0f0; border:1px solid #b9bcc2; border-radius:7px; box-shadow:0 8px 22px rgba(20,30,50,.18); overflow:hidden; font-size:12px; color:#000; }
+  .titlebar { height:31px; background:linear-gradient(#fdfdfd,#f0f0f0); border-bottom:1px solid #d9d9d9; display:flex; align-items:center; padding:0 9px 0 11px; gap:8px; }
+  .titlebar .ic { width:15px;height:15px;background:#2b6cb0;border-radius:3px;display:inline-block;flex:0 0 15px; }
+  .titlebar .tt { flex:1; font-size:11.5px; color:#222; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .titlebar .ctrls { display:flex; gap:15px; color:#444; font-size:13px; }
+  .wbody { padding:14px 20px 18px; }
+  .win-title-main { font-size:15px; font-weight:bold; text-align:center; margin:2px 0 12px; }
+  .frow { display:flex; align-items:center; margin:8px 0; gap:7px; min-height:27px; }
+  .frow .lb { width:56px; flex:0 0 56px; color:#222; }
+  .frow .lb.r { text-align:right; }
+  .ent { flex:1; height:25px; background:#fff; border:1px solid #7b7b7b; border-radius:2px; padding:2px 8px; font-size:12px; box-shadow:inset 0 1px 2px rgba(0,0,0,.06); display:flex; align-items:center; overflow:hidden; white-space:nowrap; }
+  .ent.ph { color:#9a9a9a; }
+  .btn { height:26px; padding:0 12px; background:linear-gradient(#fff,#f0f0f0); border:1px solid #bcbcbc; border-radius:3px; font-size:12px; color:#222; display:inline-flex; align-items:center; justify-content:center; white-space:nowrap; }
+  .btn.pri { background:linear-gradient(#eaf3fb,#d7e8f7); border-color:#7eb0d9; }
+  .btn.login { background:linear-gradient(#e8f5e9,#d6ecd8); border-color:#8fc48f; color:#1c6b2a; font-weight:bold; }
+  .btn.logout { background:linear-gradient(#fdeaea,#f6dada); border-color:#d9a0a0; color:#a12b2b; font-weight:bold; }
+  .btn.sm { height:22px; padding:0 9px; }
+  .chk { display:inline-flex; align-items:center; gap:5px; white-space:nowrap; font-size:12px; color:#222; }
+  .chk .box { width:14px;height:14px;border:1px solid #7b7b7b;background:#fff;border-radius:2px;display:inline-flex;align-items:center;justify-content:center;font-size:11px;color:#1c6b2a;line-height:1; }
+  .hint { color:#808080; font-size:11px; margin:4px 0 0; }
+  .grp { border:1px solid #c9c9c9; border-radius:4px; padding:12px 14px 13px; position:relative; margin:16px 0 0; }
+  .grp > .lg { position:absolute; top:-8px; left:10px; background:#f0f0f0; padding:0 5px; font-size:12px; color:#333; }
+  .sec-title { font-size:12.5px; font-weight:bold; color:#1f4e79; border-left:3px solid #2b6cb0; padding-left:8px; margin:14px 0 8px; }
+  .divider { border-top:1px solid #dcdcdc; margin:13px 0; }
+  .actions { display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
+  .badge { background:#eef7ee; border:1px solid #a8d5a8; color:#2f7a2f; border-radius:11px; padding:3px 11px; font-size:11px; }
+  .badge.def { background:#f2f2f2; border-color:#ccc; color:#666; }
+  .lic { border:1px solid #c9c9c9; border-radius:4px; padding:8px 12px 11px; position:relative; margin-bottom:10px; }
+  .lic .lg { position:absolute;top:-8px;left:10px;background:#f0f0f0;padding:0 5px;color:#333; }
+  .ok { color:#1a8a3a; }
+  .mc { color:#1558a8; font-family:Consolas,monospace; font-weight:bold; }
+  .statusbox { background:#fff; border:1px solid #7b7b7b; height:92px; padding:6px 9px; font-family:Consolas,monospace; font-size:11px; color:#333; line-height:1.55; overflow:hidden; margin-top:6px; }
+  .btns-row { display:flex; gap:6px; margin:12px 0 4px; flex-wrap:wrap; }
+  .tag { display:inline-block; font-size:11px; padding:2px 9px; border-radius:10px; background:#2b6cb0; color:#fff; margin-left:8px; vertical-align:middle; }
+  .note { margin-top:26px; font-size:13px; color:#3a4150; background:#fff8e6; border:1px solid #f0dca0; border-radius:6px; padding:12px 16px; max-width:940px; line-height:1.7; }
+  .cmp { display:flex; gap:22px; flex-wrap:wrap; }
+  .info-line { display:flex; align-items:center; gap:0; font-size:12px; }
+  .info-line .k { color:#777; }
+  .info-line .v { color:#1f4e79; font-weight:bold; }
+  .info-line .sep { color:#bbb; margin:0 14px; }
+  .info-bar { border:1px solid #b9d3e8; background:linear-gradient(#f2f8fd,#e7f1fa); border-radius:4px; padding:8px 12px; position:relative; margin:6px 0; }
+  .info-bar .lg { position:absolute;top:-8px;left:10px;background:#f0f0f0;padding:0 5px;color:#1f4e79;font-size:12px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>工单提示音 · 主窗口改版效果图（第四稿）<span class="tag">仅效果图 · 未改代码 · 未编译</span></h1>
+  <p class="lead">在第三稿基础上：<b>未登录界面「登录」按钮前新增「记住密码」复选框</b>，默认勾选。勾选后密码本地保存，下次启动自动回填；取消勾选则不保存密码。</p>
+
+  <!-- 未登录 -->
+  <div class="sec">
+    <h3>① 未登录状态（去掉角色行 + 记住密码复选框）</h3>
+    <p class="desc">授权框下面直接是账号 + 密码同一行，行尾「记住密码」复选框（默认勾选）+ 绿色「登录」按钮。没有角色行——没登录前不显示角色信息。</p>
+    <div class="win">
+      <div class="titlebar"><span class="ic"></span><span class="tt">宝东报修 - 新工单提示  Copyright © 2026 Yuanli. All rights reserved.</span><span class="ctrls"><span>—</span><span>□</span><span>×</span></span></div>
+      <div class="wbody">
+        <div class="win-title-main">宝东报修 - 新工单提示</div>
+        <div class="lic">
+          <span class="lg">授权</span>
+          <div class="ok">● 已注册（授权有效）</div>
+          <div class="frow" style="margin:6px 0 0">
+            <span class="lb" style="width:56px;flex:0 0 56px">机器码：</span>
+            <span class="mc">DC8E-FEB8-4320-00F5</span>
+            <span class="btn sm">复制</span><span class="btn sm">注册</span><span class="btn sm">设置</span>
+          </div>
+        </div>
+        <div class="frow" style="gap:2px">
+          <span class="lb" style="width:auto;flex:0 0 auto">账号：</span><div class="ent" style="max-width:190px">admin</div>
+          <span class="lb" style="width:auto;flex:0 0 auto;margin-left:14px">密码：</span><div class="ent" style="max-width:190px">••••••••</div>
+          <span class="chk" style="margin-left:16px"><span class="box">✓</span>记住密码</span>
+          <span class="btn login" style="margin-left:14px">登录</span>
+        </div>
+        <div class="btns-row">
+          <span class="btn pri">开始监控</span><span class="btn">工单面板</span><span class="btn">工程师设置</span>
+        </div>
+        <div style="font-size:12px;margin-top:10px">运行状态：</div>
+        <div class="statusbox">00:06:06 已刷新工单状态（每 30 秒）<br>00:06:37 已刷新工单状态（每 30 秒）</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 已登录：样式一 -->
+  <div class="sec">
+    <h3>② 已登录状态 · 样式一：纯文本一行</h3>
+    <p class="desc">账号密码输入框消失，同一位置改为纯文本展示「账号：zhang　角色：工程师（张三）」，行尾红色「退出」。最简洁。</p>
+    <div class="win">
+      <div class="titlebar"><span class="ic"></span><span class="tt">宝东报修 - 新工单提示  Copyright © 2026 Yuanli. All rights reserved.</span><span class="ctrls"><span>—</span><span>□</span><span>×</span></span></div>
+      <div class="wbody">
+        <div class="win-title-main">宝东报修 - 新工单提示</div>
+        <div class="lic">
+          <span class="lg">授权</span>
+          <div class="ok">● 已注册（授权有效）</div>
+          <div class="frow" style="margin:6px 0 0">
+            <span class="lb" style="width:56px;flex:0 0 56px">机器码：</span>
+            <span class="mc">DC8E-FEB8-4320-00F5</span>
+            <span class="btn sm">复制</span><span class="btn sm">注册</span><span class="btn sm">设置</span>
+          </div>
+        </div>
+        <div class="frow">
+          <span class="info-line" style="flex:1">
+            <span class="k">账号：</span><span class="v">zhang</span>
+            <span class="sep">|</span>
+            <span class="k">角色：</span><span class="v">工程师（张三）</span>
+          </span>
+          <span class="btn logout">退出</span>
+        </div>
+        <div class="btns-row">
+          <span class="btn pri">开始监控</span><span class="btn">工单面板</span><span class="btn">工程师设置</span>
+        </div>
+        <div style="font-size:12px;margin-top:10px">运行状态：</div>
+        <div class="statusbox">00:06:06 已刷新工单状态（每 30 秒）<br>00:06:37 已刷新工单状态（每 30 秒）</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 已登录：样式二 -->
+  <div class="sec">
+    <h3>③ 已登录状态 · 样式二：浅蓝信息条</h3>
+    <p class="desc">同样内容做成一个带浅蓝底、标题为「当前登录」的信息条，账号/姓名/角色分列显示，行内右侧「退出」。更醒目、有卡片感。</p>
+    <div class="win">
+      <div class="titlebar"><span class="ic"></span><span class="tt">宝东报修 - 新工单提示  Copyright © 2026 Yuanli. All rights reserved.</span><span class="ctrls"><span>—</span><span>□</span><span>×</span></span></div>
+      <div class="wbody">
+        <div class="win-title-main">宝东报修 - 新工单提示</div>
+        <div class="lic">
+          <span class="lg">授权</span>
+          <div class="ok">● 已注册（授权有效）</div>
+          <div class="frow" style="margin:6px 0 0">
+            <span class="lb" style="width:56px;flex:0 0 56px">机器码：</span>
+            <span class="mc">DC8E-FEB8-4320-00F5</span>
+            <span class="btn sm">复制</span><span class="btn sm">注册</span><span class="btn sm">设置</span>
+          </div>
+        </div>
+        <div class="info-bar">
+          <span class="lg">当前登录</span>
+          <span class="info-line">
+            <span class="k">账号：</span><span class="v">zhang</span>
+            <span class="sep">|</span>
+            <span class="k">姓名：</span><span class="v">张三</span>
+            <span class="sep">|</span>
+            <span class="k">角色：</span><span class="v">工程师</span>
+          </span>
+          <span class="btn logout" style="position:absolute;right:10px;top:6px;height:24px">退出</span>
+        </div>
+        <div class="btns-row">
+          <span class="btn pri">开始监控</span><span class="btn">工单面板</span><span class="btn">工程师设置</span>
+        </div>
+        <div style="font-size:12px;margin-top:10px">运行状态：</div>
+        <div class="statusbox">00:06:06 已刷新工单状态（每 30 秒）<br>00:06:37 已刷新工单状态（每 30 秒）</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 设置弹窗方案（保留） -->
+  <div class="sec">
+    <h3>④ 设置弹窗方案（沿用，供一并确认）</h3>
+    <p class="desc">提示音路径 / 选择 / 试听 / 恢复内置都在设置弹窗里，主窗口不再出现提示音行与「试听提示音」按钮。A/B/C 三选一，或告诉我混搭。</p>
+    <div class="cmp">
+      <div>
+        <p style="font-size:12.5px;font-weight:bold;color:#16324f;margin:0 0 8px">A · 分组框经典式</p>
+        <div class="win" style="width:420px">
+          <div class="titlebar"><span class="ic"></span><span class="tt">设置</span><span class="ctrls"><span>×</span></span></div>
+          <div class="wbody" style="padding:12px 16px 16px">
+            <div class="grp" style="margin-top:2px">
+              <span class="lg">常规设置</span>
+              <div class="frow"><span class="lb" style="width:46px;flex:0 0 46px">标题：</span><div class="ent">宝东报修 - 新工单提示</div></div>
+              <div class="frow"><span class="lb" style="width:46px;flex:0 0 46px">服务器：</span><div class="ent">127.0.0.1:8080</div></div>
+            </div>
+            <div class="grp">
+              <span class="lg">提示音</span>
+              <div class="frow"><span class="lb" style="width:46px;flex:0 0 46px">提示音：</span><div class="ent ph">（内置语音）</div><span class="btn sm">选择…</span></div>
+              <div class="frow" style="margin-top:2px"><span class="lb" style="width:46px;flex:0 0 46px"></span><span class="btn sm">▶ 试听</span><span class="btn sm">恢复内置</span></div>
+            </div>
+            <div class="actions"><span class="btn sm">取消</span><span class="btn pri sm">保存</span></div>
+          </div>
+        </div>
+      </div>
+      <div>
+        <p style="font-size:12.5px;font-weight:bold;color:#16324f;margin:0 0 8px">B · 分区标题紧凑式</p>
+        <div class="win" style="width:420px">
+          <div class="titlebar"><span class="ic"></span><span class="tt">设置</span><span class="ctrls"><span>×</span></span></div>
+          <div class="wbody" style="padding:12px 16px 16px">
+            <div class="sec-title" style="margin-top:2px">程序设置</div>
+            <div class="frow"><span class="lb r" style="width:46px;flex:0 0 46px">标题：</span><div class="ent">宝东报修 - 新工单提示</div></div>
+            <div class="frow"><span class="lb r" style="width:46px;flex:0 0 46px">服务器：</span><div class="ent">127.0.0.1:8080</div></div>
+            <div class="divider"></div>
+            <div class="sec-title">提示音设置</div>
+            <div class="frow"><span class="lb r" style="width:46px;flex:0 0 46px">提示音：</span><div class="ent ph">（内置语音）</div><span class="btn sm">浏览…</span><span class="btn sm">▶ 试听</span></div>
+            <div class="actions"><span class="btn sm">取消</span><span class="btn pri sm">保存</span></div>
+          </div>
+        </div>
+      </div>
+      <div>
+        <p style="font-size:12.5px;font-weight:bold;color:#16324f;margin:0 0 8px">C · 状态徽章卡片式</p>
+        <div class="win" style="width:420px">
+          <div class="titlebar"><span class="ic"></span><span class="tt">设置</span><span class="ctrls"><span>×</span></span></div>
+          <div class="wbody" style="padding:12px 16px 16px">
+            <div class="sec-title" style="margin-top:2px">常规</div>
+            <div class="frow"><span class="lb r" style="width:46px;flex:0 0 46px">标题：</span><div class="ent">宝东报修 - 新工单提示</div></div>
+            <div class="frow"><span class="lb r" style="width:46px;flex:0 0 46px">服务器：</span><div class="ent">127.0.0.1:8080</div></div>
+            <div class="divider"></div>
+            <div class="sec-title">提示音</div>
+            <div class="frow"><span class="lb r" style="width:46px;flex:0 0 46px">当前：</span><span class="badge def">内置语音提示音</span><span class="btn sm">更改…</span></div>
+            <div class="frow"><span class="lb" style="width:46px;flex:0 0 46px"></span><span class="btn sm">▶ 试听</span><span class="btn sm">恢复默认</span></div>
+            <div class="actions"><span class="btn sm">取消</span><span class="btn pri sm">保存</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="note">
+    <b>本轮改动要点：</b>在未登录界面「登录」按钮前新增「记住密码」复选框（默认勾选）；其余沿用第三稿——未登录去掉角色行，登录成功后账号密码输入框隐藏、改为显示当前账号与角色。<br>
+    <b>仍需你确认：</b>已登录用「样式一（纯文本）」还是「样式二（信息条）」？设置弹窗用 A / B / C？另外退出后是否回到①未登录界面（默认如此）。<b>本轮只出效果图，没有改源码、没有编译 exe。</b>
+  </div>
+</div>
+</body>
+</html>
