@@ -18,10 +18,10 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@v4
 
-      - name: 设置 Python 3.11
+      - name: 设置 Python 3.9
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.9'
           architecture: 'x64'
 
       - name: 安装依赖
@@ -29,7 +29,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install pyinstaller==6.11.1
           pip install requests flask pillow
-          pip install pysimplegui
+          pip install pysimplegui==4.60.6
           pip install psutil pyautogui peewee qrcode
 
       - name: 编译三端
