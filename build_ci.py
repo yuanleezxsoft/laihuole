@@ -11,6 +11,13 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 ART = os.path.join(ROOT, 'artifacts')
 os.makedirs(ART, exist_ok=True)
 
+# Windows runner 默认 cp1252 控制台无法输出中文，强制 UTF-8 且容错
+try:
+    sys.stdout.reconfigure(encoding='utf-8', errors='backslashreplace')
+    sys.stderr.reconfigure(encoding='utf-8', errors='backslashreplace')
+except Exception:
+    pass
+
 PYI = [sys.executable, '-m', 'PyInstaller']
 
 
