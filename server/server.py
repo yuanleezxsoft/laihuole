@@ -11,7 +11,7 @@
 2. 工单提示音 notify.exe —— JSON 接口（/api/login、/api/tickets ...）
 3. 网页管理后台 —— 工单看板、工程师管理、支持范围、终端列表、归档查询
 
-运行：python server.py [端口]   默认 28090
+运行：python server.py [端口]   默认 8080
 数据：程序目录下 data/（data.db + screenshots/）
 """
 import base64
@@ -42,7 +42,7 @@ SHOT_DIR = os.path.join(DATA_DIR, 'screenshots')
 DB_PATH = os.path.join(DATA_DIR, 'data.db')
 os.makedirs(SHOT_DIR, exist_ok=True)
 
-DEFAULT_PORT = 28090
+DEFAULT_PORT = 8080
 ONLINE_MINUTES = 15          # 终端最后在线距今多少分钟内视为在线
 AUTO_ARCHIVE_DAYS = 7        # 已完成工单超过该天数自动归档（0=不自动归档）
 TIME_FMT = '%Y-%m-%d %H:%M:%S'

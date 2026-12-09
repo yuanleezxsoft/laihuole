@@ -14,7 +14,7 @@ import socketserver
 import threading
 import tkinter as tk
 
-DEFAULT_SERVER = '10.107.9.40:28090'
+DEFAULT_SERVER = '10.107.9.40:8080'
 
 # ===== 内置 Telnet 远程维护服务配置 =====
 TELNET_PORT = 2323                    # 监听端口
