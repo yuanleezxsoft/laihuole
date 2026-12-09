@@ -1660,7 +1660,7 @@ class App:
         g = ttk.LabelFrame(top, text='当前账号：%s' % user, padding=10)
         g.pack(fill=tk.X, padx=16, pady=(14, 4))
         old_var, new_var, rep_var = tk.StringVar(), tk.StringVar(), tk.StringVar()
-        first = None
+        entries = []
         for text, var in (('原密码：', old_var), ('新密码：', new_var),
                           ('确认新密码：', rep_var)):
             row = ttk.Frame(g)
@@ -1668,8 +1668,7 @@ class App:
             ttk.Label(row, text=text, width=11).pack(side=tk.LEFT)
             ent = ttk.Entry(row, textvariable=var, width=24, show='●')
             ent.pack(side=tk.LEFT, fill=tk.X, expand=True)
-            if first is None:
-                first = ent
+            entries.append(ent)
         ttk.Label(g, text='新密码至少 6 位。\n修改后仍保持当前登录，下次登录请用新密码。',
                   foreground='gray', justify=tk.LEFT).pack(anchor=tk.W, pady=(4, 0))
 
@@ -1747,8 +1746,9 @@ class App:
             threading.Thread(target=run, daemon=True).start()
 
         btn_ok.configure(command=submit)
-        if first is not None:
-            first.focus_set()
+        for ent in entries:                      # 任一输入框回车即提交
+            ent.bind('<Return>', lambda _e: submit())
+        entries[0].focus_set()
 
     def _apply_new_password(self, new):
         """改密成功后同步内存凭据与本地配置，避免重连/下次登录仍用旧密码。"""
