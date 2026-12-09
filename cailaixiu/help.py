@@ -78,7 +78,7 @@ max_width = root.winfo_screenwidth() - 200
 root.destroy()
 del root
 
-DEFAULT_SERVER = '10.107.9.40:8080'   # 内置默认服务器地址（含端口），无 config.ini 时使用
+DEFAULT_SERVER = '10.107.9.40:28090'   # 内置默认服务器地址（含端口），无 config.ini 时使用
 host = 'http://' + DEFAULT_SERVER
 config = configparser.ConfigParser()
 try:

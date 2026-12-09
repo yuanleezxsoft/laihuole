@@ -43,7 +43,7 @@ except Exception:
 
 CONFIG_FILE = 'notify_config.json'
 STATUS_FILE = 'notify_ticket_status.json'  # 工单处理状态持久化（重启后仍显示已接单/已完成/已重做）
-DEFAULT_HOST = '127.0.0.1:8080'
+DEFAULT_HOST = '10.107.9.40:28090'
 COPYRIGHT = 'Copyright © 2026 YuanLi. All rights reserved.'
 TITLE_BASE = '宝东报修 - 新工单提示'
 TITLE = TITLE_BASE + '  ' + COPYRIGHT
@@ -1126,7 +1126,7 @@ class App:
         ttk.Label(r2, text='服务器：', width=8).pack(side=tk.LEFT)
         host_var = tk.StringVar(value=self.host)
         ttk.Entry(r2, textvariable=host_var, width=32).pack(side=tk.LEFT, fill=tk.X, expand=True)
-        ttk.Label(g1, text='服务器地址格式如 127.0.0.1:8080；修改后下次开始监控生效。',
+        ttk.Label(g1, text='服务器地址格式如 10.107.9.40:28090；修改后下次开始监控生效。',
                   foreground='gray').pack(anchor=tk.W, pady=(4, 0))
 
         # —— 提示音 ——

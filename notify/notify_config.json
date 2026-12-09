@@ -4,7 +4,7 @@
   "password": "ENC1:OBF:Gg==",
   "sound": "",
   "title_base": "宝东报修 - 新工单提示",
-  "host": "192.168.1.10:8080",
+  "host": "10.107.9.40:28090",
   "refresh_sec": 15,
   "bell_sec": 3,
   "max_tickets": 200
