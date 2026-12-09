@@ -1452,22 +1452,34 @@ class App:
         self.logged_frame.bind('<Configure>', self._draw_logged_frame)
         info.bind('<Configure>',
                   lambda _e: self.logged_frame.after_idle(self._draw_logged_frame))
-        tk.Label(info, text='账号：', bg='#e8f3fc', foreground='#5b6b7b').pack(side=tk.LEFT)
+        # pady 让信息条上下各留 3px，右侧按钮组居中后不会贴住上下边框
+        tk.Label(info, text='账号：', bg='#e8f3fc', foreground='#5b6b7b').pack(
+            side=tk.LEFT, pady=3)
         self.info_user = tk.Label(info, text='', bg='#e8f3fc', foreground='#1f4e79',
                                   font=('Microsoft YaHei', 10, 'bold'))
-        self.info_user.pack(side=tk.LEFT)
-        tk.Label(info, text='   |   姓名：', bg='#e8f3fc', foreground='#5b6b7b').pack(side=tk.LEFT)
+        self.info_user.pack(side=tk.LEFT, pady=3)
+        tk.Label(info, text='   |   姓名：', bg='#e8f3fc', foreground='#5b6b7b').pack(
+            side=tk.LEFT, pady=3)
         self.info_name = tk.Label(info, text='', bg='#e8f3fc', foreground='#1f4e79',
                                   font=('Microsoft YaHei', 10, 'bold'))
-        self.info_name.pack(side=tk.LEFT)
-        tk.Label(info, text='   |   角色：', bg='#e8f3fc', foreground='#5b6b7b').pack(side=tk.LEFT)
+        self.info_name.pack(side=tk.LEFT, pady=3)
+        tk.Label(info, text='   |   角色：', bg='#e8f3fc', foreground='#5b6b7b').pack(
+            side=tk.LEFT, pady=3)
         # role_label 保留原有名字，兼容 _set_role_display / _toggle 的调用
         self.role_label = tk.Label(info, text='', bg='#e8f3fc', foreground='#1f4e79',
                                    font=('Microsoft YaHei', 10, 'bold'))
-        self.role_label.pack(side=tk.LEFT)
-        self.btn_logout = ColorButton(info, '退出', 'logout',
+        self.role_label.pack(side=tk.LEFT, pady=3)
+        # 按钮组作为画布内的独立窗口项，右端对齐信息条边框内侧；
+        # 画布宽度是自绘的，用画布坐标定位比 pack 更稳，不会被右侧边框裁切。
+        self.logged_btns = tk.Frame(self.logged_frame, bg='#e8f3fc')
+        self.btn_logout = ColorButton(self.logged_btns, '退出', 'logout',
                                       command=self._do_logout)
-        self.btn_logout.pack(side=tk.RIGHT, padx=(8, 0))
+        self.btn_logout.pack(side=tk.RIGHT)
+        self.btn_chpwd = ttk.Button(self.logged_btns, text='修改密码', width=10,
+                                    command=self._open_change_password)
+        self.btn_chpwd.pack(side=tk.RIGHT, padx=(0, 6))
+        self._btns_window = self.logged_frame.create_window(
+            0, 0, anchor='e', window=self.logged_btns)
 
         btns = ttk.Frame(frm); btns.pack(fill=tk.X, pady=10)
         self.btn_start = ColorButton(btns, '开始监控', 'login', command=self._toggle)
@@ -1525,6 +1537,9 @@ class App:
         c.coords(self._logged_window, x0 + 1 + 8, border_y + 1 + 6)
         c.itemconfigure(self._logged_window,
                         width=max(1, x1 - x0 - 2 - 16))
+        # 按钮组：右端贴信息条内边距，垂直居中于浅蓝内容区
+        if hasattr(self, '_btns_window'):
+            c.coords(self._btns_window, x1 - 8, border_y + 1 + 6 + ih // 2)
 
     def _apply_login_ui(self):
         """按 self.logged_in 切换「账号密码登录区」与「当前登录信息条」。"""
@@ -1623,6 +1638,137 @@ class App:
         if hasattr(self, 'btn_eng_settings'):
             self.btn_eng_settings.configure(state=tk.DISABLED)
         self._log('账号已退出')
+
+    def _open_change_password(self):
+        """修改密码：先核对当前账号原密码，再提交新密码到 /api/pass/change。"""
+        if not self.logged_in:
+            messagebox.showwarning('修改密码', '请先登录账号，再修改密码。',
+                                   parent=self._msg_parent())
+            return
+        user = (self.login_user or self.username.get()).strip()
+        pwd0 = self.login_pwd or self.password.get()
+        if not user or not pwd0:
+            messagebox.showwarning('修改密码', '缺少登录凭据，请退出后重新登录。',
+                                   parent=self._msg_parent())
+            return
+
+        top = tk.Toplevel(self.root)
+        top.title('修改密码')
+        top.resizable(False, False)
+        self._raise_front(top)
+
+        g = ttk.LabelFrame(top, text='当前账号：%s' % user, padding=10)
+        g.pack(fill=tk.X, padx=16, pady=(14, 4))
+        old_var, new_var, rep_var = tk.StringVar(), tk.StringVar(), tk.StringVar()
+        first = None
+        for text, var in (('原密码：', old_var), ('新密码：', new_var),
+                          ('确认新密码：', rep_var)):
+            row = ttk.Frame(g)
+            row.pack(fill=tk.X, pady=5)
+            ttk.Label(row, text=text, width=11).pack(side=tk.LEFT)
+            ent = ttk.Entry(row, textvariable=var, width=24, show='●')
+            ent.pack(side=tk.LEFT, fill=tk.X, expand=True)
+            if first is None:
+                first = ent
+        ttk.Label(g, text='新密码至少 6 位。\n修改后仍保持当前登录，下次登录请用新密码。',
+                  foreground='gray', justify=tk.LEFT).pack(anchor=tk.W, pady=(4, 0))
+
+        bar = ttk.Frame(top)
+        bar.pack(fill=tk.X, padx=16, pady=12)
+        btn_ok = ttk.Button(bar, text='确定', width=10)
+        btn_ok.pack(side=tk.RIGHT, padx=4)
+        ttk.Button(bar, text='取消', command=top.destroy,
+                   width=10).pack(side=tk.RIGHT, padx=4)
+        # 按内容自适应高度，避免提示换行后按钮被窗口底边裁掉
+        top.update_idletasks()
+        w, h = 420, top.winfo_reqheight()
+        x = max(0, (top.winfo_screenwidth() - w) // 2)
+        y = max(0, (top.winfo_screenheight() - h) // 2 - 30)
+        top.geometry('%dx%d+%d+%d' % (w, h, x, y))
+
+        def set_busy(busy):
+            state = tk.DISABLED if busy else tk.NORMAL
+            btn_ok.configure(state=state, text='提交中…' if busy else '确定')
+
+        def submit():
+            old, new, rep = old_var.get(), new_var.get(), rep_var.get()
+            if not old:
+                messagebox.showwarning('修改密码', '请填写原密码', parent=top)
+                return
+            if len(new) < 6:
+                messagebox.showwarning('修改密码', '新密码至少 6 位', parent=top)
+                return
+            if new != rep:
+                messagebox.showwarning('修改密码', '两次输入的新密码不一致', parent=top)
+                return
+            if new == old:
+                messagebox.showwarning('修改密码', '新密码不能与原密码相同', parent=top)
+                return
+            set_busy(True)
+
+            def work():
+                """独立会话：先登录拿到 cookie，再调改密接口（接口按会话取账号）。"""
+                sess = requests.Session()
+                sess.trust_env = False
+                sess.headers.update({'User-Agent': 'BDTicketClient/2.0',
+                                     'X-Requested-With': 'BDTicketClient'})
+                base = 'http://' + ((self.host or DEFAULT_HOST).strip() or DEFAULT_HOST)
+                try:
+                    r = sess.post(base + '/api/login',
+                                  data={'username': user, 'password': pwd0},
+                                  timeout=10, headers={'Connection': 'close'})
+                    if r.status_code == 401:
+                        return False, '登录状态已失效，请退出后重新登录'
+                    r = sess.post(base + '/api/pass/change',
+                                  data={'old': old, 'new': new},
+                                  timeout=10, headers={'Connection': 'close'})
+                    data = r.json()
+                except Exception as e:
+                    return False, '无法连接服务器：%s' % e
+                if not data or not data.get('ok'):
+                    return False, (data or {}).get('msg') or '修改失败'
+                return True, data.get('msg') or '密码已修改'
+
+            def done(ok, msg):
+                set_busy(False)
+                if not ok:
+                    self._log('修改密码失败：%s' % msg)
+                    messagebox.showerror('修改密码', msg, parent=top)
+                    return
+                self._apply_new_password(new)
+                self._log('密码已修改（账号 %s）' % user)
+                messagebox.showinfo('修改密码', '密码已修改，请使用新密码登录。', parent=top)
+                top.destroy()
+
+            def run():
+                ok, msg = work()
+                self.root.after(0, lambda: done(ok, msg))
+
+            threading.Thread(target=run, daemon=True).start()
+
+        btn_ok.configure(command=submit)
+        if first is not None:
+            first.focus_set()
+
+    def _apply_new_password(self, new):
+        """改密成功后同步内存凭据与本地配置，避免重连/下次登录仍用旧密码。"""
+        self.login_pwd = new
+        self.password.set(new)
+        cfg = self._cfg()
+        if self.remember_pwd.get():
+            self.saved_password = new
+            cfg['password'] = protect_password(new)
+            cfg['remember_pwd'] = True
+        else:
+            self.saved_password = ''
+            cfg['password'] = ''
+            cfg['remember_pwd'] = False
+        save_config(cfg)
+        # 监控线程与工程师会话都各自持有配置副本，一并换成新密码
+        for client in (getattr(self, 'monitor', None),
+                       getattr(self, 'eng_client', None)):
+            if client is not None and isinstance(getattr(client, 'cfg', None), dict):
+                client.cfg['password'] = new
 
     def _log(self, msg):
         def ui():
