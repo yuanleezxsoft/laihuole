@@ -32,8 +32,8 @@ jobs:
           pip install pyinstaller==6.11.1
           pip install requests flask pillow
           pip install "pysimplegui==4.60.5.1"
-          pip install psutil pyautogui peewee qrcode
-          python -c "import PySimpleGUI, flask, pyautogui, peewee, qrcode, PIL; print('imports OK', PySimpleGUI.__version__)"
+          pip install psutil peewee
+          python -c "import PySimpleGUI, flask, peewee, psutil, PIL; print('imports OK', PySimpleGUI.__version__)"
 
       - name: 编译三端
         shell: bash

@@ -20,6 +20,20 @@ except Exception:
 
 PYI = [sys.executable, '-m', 'PyInstaller']
 
+# 通用排除：这些模块业务用不到，剔除可减小体积
+EXCLUDE = [
+    '--exclude-module', 'unittest',
+    '--exclude-module', 'doctest',
+    '--exclude-module', 'pydoc',
+    '--exclude-module', 'pdb',
+    '--exclude-module', 'test',
+    '--exclude-module', 'tests',
+    '--exclude-module', 'tkinter.test',
+    '--exclude-module', 'lib2to3',
+    '--exclude-module', 'setuptools',
+    '--exclude-module', 'pip',
+]
+
 
 def run(args, cwd):
     print('\n===== BUILD:', ' '.join(args), '=====', flush=True)
@@ -46,11 +60,10 @@ run(PYI + [
     '--name', '工单提示音',
     '--icon', 'app.ico',
     '--add-data', 'notify.wav;.',
-    '--add-data', 'notify.mp3;.',
     '--add-data', 'yuanli-badge-gold-full-transparent.png;.',
     '--add-data', 'app.ico;.',
     'notify.py',
-], notify_dir)
+] + EXCLUDE, notify_dir)
 collect('notify', '工单提示音')
 
 # ---------- 2. 服务端 server ----------
@@ -63,7 +76,7 @@ run(PYI + [
     '--hidden-import', 'flask',
     '--hidden-import', 'werkzeug',
     'server_ui.py',
-], server_dir)
+] + EXCLUDE, server_dir)
 collect('server', '工单服务端')
 
 # ---------- 3. 报修端 cailaixiu ----------
@@ -80,11 +93,10 @@ run(PYI + [
     '--add-data', 'app.ico;.',
     '--add-data', 'config.ini;.',
     '--hidden-import', 'PySimpleGUI',
-    '--hidden-import', 'pyautogui',
     '--hidden-import', 'peewee',
     '--hidden-import', 'PIL',
     'help.py',
-], repair_dir)
+] + EXCLUDE, repair_dir)
 collect('cailaixiu', 'bdhelp')
 
 print('\n===== ALL BUILDS DONE =====', flush=True)

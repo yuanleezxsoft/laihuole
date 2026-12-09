@@ -6,14 +6,12 @@ import requests
 import json
 import webbrowser
 from uuid import getnode as get_mac
-import pyautogui
 import configparser
 import psutil
 import tkinter as tk
 import platform
 import base64
 from peewee import *
-import qrcode
 import math
 import socket
 
@@ -268,7 +266,8 @@ def Launcher():
         else:
           base64_text = ''
           try:
-            img = pyautogui.screenshot()
+            from PIL import ImageGrab
+            img = ImageGrab.grab()
             img_bytes = io.BytesIO()
             img.save(img_bytes, format='PNG')
             base64_data = codecs.encode(img_bytes.getvalue(), 'base64')
