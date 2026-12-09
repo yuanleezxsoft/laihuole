@@ -59,6 +59,7 @@ run(PYI + [
     '--onefile', '--noconsole', '--clean', '--noconfirm',
     '--name', '工单服务端',
     '--icon', os.path.join(notify_dir, 'app.ico'),
+    '--add-data', 'yuanli-badge-gold-full-transparent.png;.',
     '--hidden-import', 'flask',
     '--hidden-import', 'werkzeug',
     'server_ui.py',
