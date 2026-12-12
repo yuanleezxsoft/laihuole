@@ -1233,6 +1233,35 @@ dialog{border:1px solid var(--bd);border-radius:8px;max-width:900px;width:92%}
 dialog::backdrop{background:rgba(0,0,0,.45)}
 .kv td:first-child{color:#829ab1;width:90px}
 .pager a{margin-right:6px}
+.site-footer{margin:40px auto 0;padding:22px 16px 30px;text-align:center;
+  border-top:1px solid var(--bd);color:#829ab1}
+.foot-badge{height:56px;width:auto;display:block;margin:0 auto 8px;opacity:.9}
+.foot-copy{font-size:12px;letter-spacing:.3px}
+/* 看板统计图表 */
+.stats{display:flex;gap:16px;flex-wrap:wrap;margin-bottom:16px}
+.stats .card{flex:1;min-width:260px;margin-bottom:0}
+.stat-grid{display:flex;gap:16px;flex-wrap:wrap;margin-bottom:16px}
+.stat-grid .card{flex:1;min-width:220px;margin-bottom:0}
+.donut-wrap{display:flex;align-items:center;gap:18px;justify-content:center}
+.donut{width:120px;height:120px;border-radius:50%;flex:none;position:relative}
+.donut::after{content:'';position:absolute;inset:26px;background:#fff;border-radius:50%}
+.donut-label{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  font-weight:bold;font-size:18px;z-index:1}
+.legend{font-size:12px;line-height:1.9}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}
+.bar-row{display:flex;align-items:center;gap:8px;margin:7px 0;font-size:12px}
+.bar-row .bl{width:74px;text-align:right;color:#5b7186;flex:none;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bar-row .bt{display:block;flex:1;background:#eef3f8;border-radius:4px;height:16px;position:relative;overflow:hidden}
+.bar-row .bf{display:block;height:100%;background:linear-gradient(90deg,#1f6fb2,#4aa3e0);border-radius:4px;
+  transition:width .4s}
+.bar-row .bv{width:26px;color:#243b53;flex:none}
+.spark{width:100%;height:96px}
+.spark .ln{fill:none;stroke:#1f6fb2;stroke-width:2.5}
+.spark .ar{fill:rgba(31,111,178,.12)}
+.spark .pt{fill:#1f6fb2}
+.spark .gl{stroke:#e6edf4;stroke-width:1}
+.spark .lb{fill:#829ab1;font-size:10px}
 """
 
 NAV = """
@@ -1241,7 +1270,6 @@ NAV = """
   <a href="/" data-page="dash">工单看板</a>
   {% if role == 'admin' %}
   <a href="/archive" data-page="archive">归档查询</a>
-  <a href="/engineers" data-page="engineers">工程师管理</a>
   <a href="/terminals" data-page="terminals">终端列表</a>
   {% if can_account %}<a href="/accounts" data-page="accounts">账号管理</a>{% endif %}
   {% if can_role %}<a href="/roles" data-page="roles">角色管理</a>{% endif %}
@@ -1278,6 +1306,28 @@ async function doChangePwd(){var o=document.getElementById('pwOld').value,
 """
 
 
+@app.route('/_badge.png')
+def badge_image():
+    """提供金色授权徽标图片（打包后从 _MEIPASS 读取，源码运行从程序目录读取）。"""
+    base = getattr(sys, '_MEIPASS', '') or BASE
+    path = os.path.join(base, 'yuanli-badge-gold-full-transparent.png')
+    try:
+        with open(path, 'rb') as f:
+            data = f.read()
+        return Response(data, mimetype='image/png',
+                        headers={'Cache-Control': 'public, max-age=86400'})
+    except Exception:
+        return Response('', status=404)
+
+
+FOOTER = """
+<div class="site-footer">
+  <img src="/_badge.png" alt="YuanLi" class="foot-badge">
+  <div class="foot-copy">Copyright © 2026 YuanLi. All rights reserved.</div>
+</div>
+"""
+
+
 def page(body, active, title):
     u = current_user()
     role_label = '管理员' if session.get('role') == 'admin' else '工程师'
@@ -1288,7 +1338,7 @@ def page(body, active, title):
         can_usb=(session.get('role') == 'admin' and session.get('username') == 'admin'))
     html = ('<!doctype html><html lang="zh"><head><meta charset="utf-8">'
             '<title>%s - 工单报修系统</title><style>%s</style></head><body>%s'
-            '<div class="wrap">%s</div></body></html>') % (title, PAGE_CSS, nav, body)
+            '<div class="wrap">%s</div>%s</body></html>') % (title, PAGE_CSS, nav, body, FOOTER)
     return Response(html, mimetype='text/html')
 
 
@@ -1355,6 +1405,7 @@ def web_dash():
             continue
         groups[ticket_status(r)].append(brief)
     body_tpl = """
+<div id="statsRoot"></div>
 <div class="cols">
  <div class="card"><h3>待处理（{{ g['new']|length }}）</h3><div id="t_new"></div></div>
  <div class="card"><h3>处理中（{{ g['doing']|length }}）</h3><div id="t_doing"></div></div>
@@ -1365,6 +1416,77 @@ def web_dash():
 </div>
 <dialog id="dlg"><div id="dlgBody"></div></dialog>
 <script>
+function renderStats(){
+ var all=[].concat(DATA.new||[],DATA.doing||[],DATA.redo||[],DATA.closed||[]);
+ var cnt={new:(DATA.new||[]).length,doing:(DATA.doing||[]).length,
+          redo:(DATA.redo||[]).length,closed:(DATA.closed||[]).length};
+ var total=all.length;
+ // --- 状态占比环形图 ---
+ var cmap={new:'#f0ad4e',doing:'#5bc0de',redo:'#d9534f',closed:'#5cb85c'};
+ var cname={new:'待处理',doing:'处理中',redo:'已重做',closed:'已完成'};
+ var acc=0,segs=[];
+ ['new','doing','redo','closed'].forEach(function(k){
+   var p=total?cnt[k]/total*100:0;
+   if(p>0)segs.push(cmap[k]+' '+acc.toFixed(2)+'% '+(acc+p).toFixed(2)+'%');
+   acc+=p;});
+ var donut=segs.length?('conic-gradient('+segs.join(',')+')'):'#eef3f8';
+ var legend=['new','doing','redo','closed'].map(function(k){
+   return '<div><i style="background:'+cmap[k]+'"></i>'+cname[k]+'　<b>'+cnt[k]+'</b></div>';}).join('');
+ // --- 近7天趋势 ---
+ var days=[],byday={};
+ for(var i=6;i>=0;i--){var d=new Date();d.setDate(d.getDate()-i);
+   var key=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+   days.push(key);byday[key]=0;}
+ all.forEach(function(t){var d=(t.at||'').slice(0,10);if(d in byday)byday[d]++;});
+ var vals=days.map(function(k){return byday[k];});
+ var maxv=Math.max.apply(null,vals.concat([1]));
+ var W=280,H=96,pad=18,x0=26,y0=8,ph=H-28;
+ function px(i){return x0+(W-x0-8)*(days.length===1?0:i/(days.length-1));}
+ function py(v){return y0+ph-(v/maxv)*ph;}
+ var pts=vals.map(function(v,i){return px(i)+','+py(v);});
+ var poly=pts.join(' ');
+ var area='M'+px(0)+','+(y0+ph)+' L'+pts.join(' L')+' L'+px(days.length-1)+','+(y0+ph)+' Z';
+ var glines=[0,.5,1].map(function(f){var y=y0+ph-f*ph;
+   return '<line class="gl" x1="'+x0+'" y1="'+y+'" x2="'+(W-8)+'" y2="'+y+'"/>'+
+          '<text class="lb" x="0" y="'+(y+3)+'">'+Math.round(maxv*f)+'</text>';}).join('');
+ var dots=vals.map(function(v,i){return '<circle class="pt" cx="'+px(i)+'" cy="'+py(v)+'" r="2.5"><title>'+
+   days[i]+'：'+v+' 单</title></circle>';}).join('');
+ var xlabels=days.map(function(k,i){return (i%2===0)?('<text class="lb" x="'+(px(i)-10)+'" y="'+(H-2)+'">'+
+   k.slice(5)+'</text>'):'';}).join('');
+ var spark='<svg class="spark" viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none">'+
+   glines+'<path class="ar" d="'+area+'"/><polyline class="ln" points="'+poly+'"/>'+dots+xlabels+'</svg>';
+ // --- 故障类型 Top6 ---
+ var byscope={};all.forEach(function(t){var s=t.scope||'未分类';byscope[s]=(byscope[s]||0)+1;});
+ var sarr=Object.keys(byscope).map(function(k){return [k,byscope[k]];})
+   .sort(function(a,b){return b[1]-a[1];}).slice(0,6);
+ var smax=sarr.length?sarr[0][1]:1;
+ var sbars=sarr.length?sarr.map(function(x){
+   return '<div class="bar-row"><span class="bl" title="'+esc(x[0])+'">'+esc(x[0])+'</span>'+
+     '<span class="bt"><span class="bf" style="width:'+(x[1]/smax*100)+'%"></span></span>'+
+     '<span class="bv">'+x[1]+'</span></div>';}).join(''):'<div class="muted">暂无数据</div>';
+ // --- 工程师工单量 Top6 ---
+ var byeng={};all.forEach(function(t){(t.engineer||'').split('、').forEach(function(n){
+   n=(n||'').trim();if(n)byeng[n]=(byeng[n]||0)+1;});});
+ var earr=Object.keys(byeng).map(function(k){return [k,byeng[k]];})
+   .sort(function(a,b){return b[1]-a[1];}).slice(0,6);
+ var emax=earr.length?earr[0][1]:1;
+ var ebars=earr.length?earr.map(function(x){
+   return '<div class="bar-row"><span class="bl" title="'+esc(x[0])+'">'+esc(x[0])+'</span>'+
+     '<span class="bt"><span class="bf" style="width:'+(x[1]/emax*100)+'%"></span></span>'+
+     '<span class="bv">'+x[1]+'</span></div>';}).join(''):'<div class="muted">暂无数据</div>';
+ document.getElementById('statsRoot').innerHTML=
+  '<div class="stat-grid">'+
+   '<div class="card"><h3>工单总览</h3><div class="stats" style="margin:0">'+
+     '<div style="flex:1;text-align:center"><div style="font-size:34px;font-weight:bold;color:#1f6fb2">'+total+'</div>'+
+     '<div class="muted">当前工单总数</div></div></div>'+
+     '<div class="donut-wrap"><div class="donut" style="background:'+donut+'">'+
+       '<span class="donut-label">'+total+'</span></div><div class="legend">'+legend+'</div></div></div>'+
+   '<div class="card"><h3>近 7 天工单趋势</h3>'+spark+'</div>'+
+  '</div>'+
+  '<div class="stat-grid">'+
+   '<div class="card"><h3>故障类型分布（Top 6）</h3>'+sbars+'</div>'+
+   '<div class="card"><h3>工程师工单量（Top 6）</h3>'+ebars+'</div>'+
+  '</div>';}
 function trows(list, kind){
  var h='<table><tr><th>#</th><th>故障类型</th><th>问题</th><th>联系</th><th>工程师</th>'
      +'<th>时间</th><th>操作</th></tr>';
@@ -1437,6 +1559,7 @@ async function showTicket(id){
 document.querySelectorAll('nav a').forEach(function(a){
  if(a.dataset.page==='{{ active }}')a.className='on';});
 trows(DATA.new,'new');trows(DATA.doing,'doing');trows(DATA.redo,'redo');trows(DATA.closed,'closed');
+renderStats();
 </script>
 """
     from json import dumps as _dumps
@@ -1627,81 +1750,6 @@ def web_archive_export():
     return Response('\ufeff' + buf.getvalue(), mimetype='text/csv',
                     headers={'Content-Disposition':
                              'attachment; filename=archive_export.csv'})
-
-
-@app.route('/engineers')
-@admin_required
-def web_engineers():
-    rows = [row_to_user(r) for r in
-            qall("SELECT * FROM users WHERE role='engineer' ORDER BY id")]
-    scopes = [s for s, _ in engineer_scope_list()]
-    body_tpl = """
-<div class="card"><h3>添加工程师</h3>
-<form class="filters" onsubmit="return doAdd(this)">
- <input name="username" placeholder="用户名（登录账号）" required>
- <input name="name" placeholder="姓名" required>
- <input name="mobile" placeholder="手机">
- <input name="ext" placeholder="分机">
- <input name="tags" placeholder="支持范围（逗号分隔，可留空）" style="width:260px">
- <button class="btn">添加（初始密码 111111）</button>
-</form>
-<div class="muted" style="margin-top:4px">可选支持范围：{{ scopes|join('、') or '（暂无，请在下方工程师的支持范围里填写）' }}</div>
-</div>
-<div class="card"><h3>工程师列表（{{ rows|length }}）</h3>
-<table><tr><th>用户名</th><th>姓名</th><th>手机</th><th>分机</th><th>支持范围</th><th>操作</th></tr>
-{% for e in rows %}
-<tr>
- <td>{{ e['username'] }}</td><td>{{ e['name'] }}</td><td>{{ e['mobile'] }}</td>
- <td>{{ e['ext'] }}</td><td>{{ e['tags']|join('，') }}</td>
- <td>
-  <button class="btn sm" onclick="edit({{ e['id'] }},'{{ e['name'] }}','{{ e['mobile'] }}','{{ e['ext'] }}','{{ e['tags']|join(',') }}')">编辑</button>
-  <button class="btn sm gray" onclick="resetPwd({{ e['id'] }},'{{ e['name'] }}')">重置密码</button>
-  <button class="btn sm red" onclick="doDel({{ e['id'] }},'{{ e['name'] }}')">删除</button>
- </td>
-</tr>
-{% endfor %}
-{% if not rows %}<tr><td colspan="6" class="muted">还没有工程师，请在上方添加</td></tr>{% endif %}
-</table></div>
-<dialog id="dlg"><div id="dlgBody"></div></dialog>
-<script>
-function esc(s){return (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
-async function api(url, opt){opt=opt||{};opt.headers={'X-Requested-With':'fetch'};
- if(opt.json){opt.method=opt.method||'POST';opt.headers['Content-Type']='application/json';
-   opt.body=JSON.stringify(opt.json);delete opt.json;}
- const r=await fetch(url,opt);const d=await r.json().catch(function(){return{ok:false,msg:'响应异常'}});
- var t=document.getElementById('toast');
- if(!t){t=document.createElement('div');t.id='toast';t.className='toast';document.body.appendChild(t);}
- t.textContent=d.msg||'';t.style.display='block';
- setTimeout(function(){t.style.display='none'},2500);return d;}
-async function doAdd(fm){
- var d=await api('/api/engineers',{json:{username:fm.username.value,name:fm.name.value,
-   mobile:fm.mobile.value,ext:fm.ext.value,tags:fm.tags.value}});
- if(d.ok)location.reload();return false;}
-function edit(id,name,mobile,ext,tags){
- var h='<div class="card"><h3>编辑工程师</h3>'
-  +'<p>姓名 <input id="eName" value="'+esc(name)+'">　手机 <input id="eMobile" value="'+esc(mobile)+'">'
-  +'　分机 <input id="eExt" value="'+esc(ext)+'"></p>'
-  +'<p>支持范围（逗号分隔）<input id="eTags" value="'+esc(tags)+'" style="width:300px"></p>'
-  +'<p><button class="btn" onclick="doSave('+id+')">保存</button>'
-  +'<button class="btn gray" onclick="document.getElementById(\\'dlg\\').close()">取消</button></p></div>';
- document.getElementById('dlgBody').innerHTML=h;document.getElementById('dlg').showModal();}
-async function doSave(id){
- var d=await api('/api/engineers/'+id,{json:{name:document.getElementById('eName').value,
-   mobile:document.getElementById('eMobile').value,ext:document.getElementById('eExt').value,
-   tags:document.getElementById('eTags').value}});
- if(d.ok)location.reload();}
-function resetPwd(id,name){
- if(!confirm('确定把工程师「'+name+'」的密码重置为 111111 吗？'))return;
- api('/api/engineers/'+id+'/reset_password',{json:{}});}
-async function doDel(id,name){
- if(!confirm('确定删除工程师「'+name+'」吗？'))return;
- var d=await api('/api/engineers/'+id,{method:'DELETE'});if(d.ok)location.reload();}
-document.querySelectorAll('nav a').forEach(function(a){
- if(a.dataset.page==='engineers')a.className='on';});
-</script>
-"""
-    body = render_template_string(body_tpl, rows=rows, scopes=scopes)
-    return page(body, 'engineers', '工程师管理')
 
 
 @app.route('/terminals')
