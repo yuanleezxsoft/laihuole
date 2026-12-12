@@ -69,9 +69,20 @@ def run_as_admin():
     import ctypes
     exe = sys.executable if getattr(sys, 'frozen', False) else os.path.abspath(sys.argv[0])
     params = ' '.join('"%s"' % a for a in sys.argv[1:])
-    ret = ctypes.windll.shell32.ShellExecuteW(None, 'runas', exe, params, None, 1)
-    return int(ret) > 32
-  except Exception:
+    # 关键：ShellExecuteW 需要正确的工作目录，否则提权后 config/db 路径会错
+    ret = ctypes.windll.shell32.ShellExecuteW(None, 'runas', exe, params, app_dir(), 1)
+    ok = int(ret) > 32
+    try:
+      _usb_log('自动提权：ShellExecuteW runas 返回 %s（%s）' %
+               (ret, '成功已重启' if ok else '失败/用户取消，将以普通权限运行'))
+    except Exception:
+      pass
+    return ok
+  except Exception as e:
+    try:
+      _usb_log('自动提权异常：%s' % e)
+    except Exception:
+      pass
     return False
 
 # 切到程序目录：保证 config.ini / clx.db / 图标等都在 exe 同目录，开机自启也一致
@@ -241,9 +252,22 @@ def _usb_reg_get():
   except Exception:
     return None
 
+def _usb_priv_label():
+  """返回当前进程权限与程序版本的诊断标签，直接回报到管理端便于定位。"""
+  if os.name != 'nt':
+    return '非Windows'
+  admin = '管理员(已提权)' if is_admin() else '普通用户(未提权)'
+  try:
+    exe = sys.executable if getattr(sys, 'frozen', False) else sys.argv[0]
+    mtime = time.strftime('%m-%d %H:%M', time.localtime(os.path.getmtime(exe)))
+    ver = '程序时间=' + mtime
+  except Exception:
+    ver = ''
+  return admin + ' ' + ver
+
 def _usb_reg_set(start):
-  """写 USBSTOR Start 值（4=禁用，3=恢复）。返回 (ok, msg)。
-  Windows 实机需管理员权限；非 Windows 环境下以影子状态文件模拟，便于本地测试。"""
+  """写 USBSTOR Start 值（4=禁用，3=恢复）。多方法兜底：sc.exe → reg.exe → winreg。
+  返回 (ok, detail)，detail 含实际成功方式或每种失败原因，便于回报到管理端定位。"""
   start = int(start)
   if os.name != 'nt':
     # 本地测试：把值写进影子文件，_usb_reg_get 从影子文件读
@@ -253,19 +277,38 @@ def _usb_reg_set(start):
       return True, '模拟写入成功（非 Windows 环境）'
     except Exception as e:
       return False, '模拟写入失败：%s' % e
+  results = []
+  # 方法1：sc.exe 配置服务（USBSTOR 是服务，SCM 对服务键权限处理最规范）
+  try:
+    scval = 'disabled' if start == 4 else 'demand'
+    r = subprocess.run(['sc', 'config', 'USBSTOR', 'start=', scval],
+                       capture_output=True, text=True, timeout=15)
+    if r.returncode == 0:
+      return True, 'sc成功(Start=%d)' % start
+    results.append('sc:' + (r.stderr or r.stdout or ('rc=%s' % r.returncode)).strip()[:40])
+  except Exception as e:
+    results.append('sc异常:' + str(e)[:30])
+  # 方法2：reg.exe 直接写值
+  try:
+    r = subprocess.run(['reg', 'add', r'HKLM\SYSTEM\CurrentControlSet\Services\USBSTOR',
+                        '/v', 'Start', '/t', 'REG_DWORD', '/d', str(start), '/f'],
+                       capture_output=True, text=True, timeout=15)
+    if r.returncode == 0:
+      return True, 'reg成功(Start=%d)' % start
+    results.append('reg:' + (r.stderr or r.stdout or ('rc=%s' % r.returncode)).strip()[:40])
+  except Exception as e:
+    results.append('reg异常:' + str(e)[:30])
+  # 方法3：winreg API
   try:
     import winreg
     k = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, USB_SERVICE_KEY,
                        0, winreg.KEY_SET_VALUE)
     winreg.SetValueEx(k, 'Start', 0, winreg.REG_DWORD, start)
     winreg.CloseKey(k)
-    return True, '已写入 USBSTOR Start=%d' % start
-  except PermissionError:
-    return False, '权限不足：报修端需以管理员权限运行才能修改注册表'
-  except FileNotFoundError:
-    return False, '注册表项不存在：%s' % USB_SERVICE_KEY
+    return True, 'winreg成功(Start=%d)' % start
   except Exception as e:
-    return False, '写入注册表失败：%s' % e
+    results.append('winreg:' + str(e)[:50])
+  return False, '[%s] %s' % (_usb_priv_label(), ' | '.join(results))
 
 def _usb_acl_clean():
   """强力清理 USBSTOR 键上的历史 Deny ACL（旧版曾加"拒绝 Users 写入+改权限"，
@@ -335,13 +378,16 @@ def usb_apply(action):
     # 每次执行前先清理历史遗留的 Deny ACL，确保注册表可写
     if os.name == 'nt':
       _usb_acl_clean()
-    ok, msg = _usb_reg_set(start)
+    ok, detail = _usb_reg_set(start)
     if not ok:
-      _usb_log('执行失败 %s：%s' % (action, msg))
+      msg = '执行失败[%s]：%s' % (action, detail)
+      _usb_log(msg)
       return False, msg
     _usb_write_target(start)
-    _usb_log('执行成功 %s（Start=%d）' % (action, start))
-    return True, '已%s U 盘' % ('禁用' if action == 'disable' else '恢复')
+    label = '已%s U 盘' % ('禁用' if action == 'disable' else '恢复')
+    msg = '%s（%s）' % (label, detail)
+    _usb_log('执行成功 ' + msg)
+    return True, msg
 
 def usb_guard_loop(host, mac):
   """守护线程：每 10 秒核对期望状态，若被改回则重写（防篡改）。"""
@@ -361,8 +407,8 @@ def usb_guard_loop(host, mac):
           # 回写前清理历史 Deny ACL，避免注册表被旧版规则锁死
           if int(target) == 3 and os.name == 'nt':
             _usb_acl_clean()
-          ok, msg = _usb_reg_set(target)
-          _usb_log('守护回写：期望 %s 实际 %s → %s' % (target, cur, '成功' if ok else msg))
+          ok, detail = _usb_reg_set(target)
+          _usb_log('守护回写：期望 %s 实际 %s → %s' % (target, cur, '成功:' + detail if ok else detail))
     except Exception as e:
       _usb_log('守护线程异常：%s' % e)
     time.sleep(10)
