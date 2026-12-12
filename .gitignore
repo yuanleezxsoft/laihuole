@@ -1,0 +1,26 @@
+# Python 缓存
+__pycache__/
+*.py[cod]
+
+# 编译产物（由 GitHub Actions 生成，不入库）
+*.exe
+*.zip
+*.pkg
+*.pyz
+*.toc
+build/
+dist/
+dist_out/
+
+# 各端旧的 release 发布目录（产物不入库，说明文档随源码保留）
+release/*.exe
+release/*.zip
+
+# 本地云端编译交付物
+云端编译产物/
+工单报修系统_云端编译_*.zip
+
+# 系统临时文件
+.DS_Store
+Thumbs.db
+*.tmp
