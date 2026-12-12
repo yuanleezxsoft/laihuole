@@ -954,28 +954,33 @@ class _AccountForm(tk.Toplevel):
         row = 0
         for key, label, width, readonly in fields:
             ttk.Label(g, text=label, width=10).grid(row=row, column=0, sticky=tk.W, pady=4)
-            v = tk.StringVar(value=(str(account.get(key, '')) if editing else ''))
+            raw = account.get(key, '') if editing else ''
+            if key == 'tags' and isinstance(raw, (list, tuple)):
+                raw = ','.join(str(x) for x in raw)  # 支持范围：逗号分隔，与工程师资料一致
+            else:
+                raw = str(raw or '')
+            v = tk.StringVar(value=raw)
             ent = ttk.Entry(g, textvariable=v, width=width,
                             state=tk.DISABLED if readonly else tk.NORMAL)
             ent.grid(row=row, column=1, sticky=tk.W, pady=4)
             self.vars[key] = v
             row += 1
-        # 角色下拉
+        # 角色下拉：显示角色名（label），提交时映射回角色标识（name）
         ttk.Label(g, text='角色：', width=10).grid(row=row, column=0, sticky=tk.W, pady=4)
         self.role_var = tk.StringVar()
         names = [r['name'] for r in roles]
         labels = {r['name']: r['label'] for r in roles}
-        cur = (account or {}).get('role', names[0] if names else '')
-        cb = ttk.Combobox(g, textvariable=self.role_var, values=names, state='readonly', width=18)
+        self._label_to_name = {r['label']: r['name'] for r in roles}
+        display_values = [r['label'] for r in roles]
+        cur_name = (account or {}).get('role', names[0] if names else '')
+        cur_label = labels.get(cur_name, cur_name)
+        cb = ttk.Combobox(g, textvariable=self.role_var, values=display_values,
+                          state='readonly', width=24)
         cb.grid(row=row, column=1, sticky=tk.W, pady=4)
-        if cur in names:
-            self.role_var.set(cur)
-        elif names:
-            self.role_var.set(names[0])
-        # 显示名提示
-        hint = '、'.join('%s=%s' % (n, labels[n]) for n in names)
-        ttk.Label(g, text=hint, foreground='gray', wraplength=420,
-                  justify=tk.LEFT).grid(row=row, column=1, sticky=tk.W)
+        if cur_label in display_values:
+            self.role_var.set(cur_label)
+        elif display_values:
+            self.role_var.set(display_values[0])
         row += 1
         # 密码
         ttk.Label(g, text='密码：', width=10).grid(row=row, column=0, sticky=tk.W, pady=4)
@@ -1005,12 +1010,14 @@ class _AccountForm(tk.Toplevel):
         if not self.account and not self.vars['username'].get().strip():
             messagebox.showwarning('账号', '请填写账号', parent=self)
             return
+        role_display = self.role_var.get().strip()
+        role_name = self._label_to_name.get(role_display, role_display)
         payload = {
             'name': name,
-            'role': self.role_var.get(),
+            'role': role_name,  # 提交角色标识，兼容后台
             'mobile': self.vars['mobile'].get().strip(),
             'ext': self.vars['ext'].get().strip(),
-            'tags': self.vars['tags'].get().strip(),
+            'tags': self.vars['tags'].get().strip(),  # 逗号分隔字符串，后台会 split
         }
         if not self.account:
             payload['username'] = self.vars['username'].get().strip()
@@ -2284,10 +2291,14 @@ class App:
         client = self.eng_client
         top = tk.Toplevel(self.root)
         top.title('U盘管控（在线终端）')
-        top.geometry('860x520')
+        top.geometry('860x720')
+        top.minsize(860, 720)
         self._raise_front(top)
         ttk.Label(top, text='仅显示在线终端；指令由报修端轮询领取，约 5~30 秒生效。',
                   foreground='gray').pack(anchor=tk.W, padx=10, pady=(8, 2))
+        # 按钮栏先 pack 到底部，保证任何情况下都可见
+        bar = ttk.Frame(top, padding=(10, 6, 10, 10))
+        bar.pack(side=tk.BOTTOM, fill=tk.X)
         frame = ttk.LabelFrame(top, text='在线终端', padding=6)
         frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=4)
         cols = ('mac', 'ip', 'sysrel', 'contact', 'online', 'usb')
@@ -2347,8 +2358,6 @@ class App:
             self._mgmt_submit(client, '/api/usb/command',
                               {'mac': mac, 'action': action}, reload_dialog)
 
-        bar = ttk.Frame(top, padding=(10, 0, 10, 10))
-        bar.pack(fill=tk.X)
         ttk.Button(bar, text='禁用 U 盘', command=lambda: send('disable'),
                    width=12).pack(side=tk.LEFT, padx=2)
         ttk.Button(bar, text='恢复 U 盘', command=lambda: send('enable'),

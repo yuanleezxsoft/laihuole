@@ -50,6 +50,30 @@ def add_to_startup():
   except Exception:
     pass  # 自启写入失败不影响主程序
 
+def is_admin():
+  """当前进程是否具备管理员权限（非 Windows 视为已满足，便于测试）。"""
+  if os.name != 'nt':
+    return True
+  try:
+    import ctypes
+    return bool(ctypes.windll.shell32.IsUserAnAdmin())
+  except Exception:
+    return False
+
+def run_as_admin():
+  """若非管理员，则以管理员权限重启自身，返回 True（调用方应立即退出）。
+  已是管理员或非 Windows 返回 False（正常继续）。避免重复提权循环。"""
+  if os.name != 'nt' or is_admin():
+    return False
+  try:
+    import ctypes
+    exe = sys.executable if getattr(sys, 'frozen', False) else os.path.abspath(sys.argv[0])
+    params = ' '.join('"%s"' % a for a in sys.argv[1:])
+    ret = ctypes.windll.shell32.ShellExecuteW(None, 'runas', exe, params, None, 1)
+    return int(ret) > 32
+  except Exception:
+    return False
+
 # 切到程序目录：保证 config.ini / clx.db / 图标等都在 exe 同目录，开机自启也一致
 try:
   os.chdir(app_dir())
@@ -261,22 +285,50 @@ def _usb_acl_harden():
   except Exception as e:
     return False, str(e)[:120]
 
+def _usb_acl_remove():
+  """移除禁用时加的"拒绝 Users 写入"ACL，恢复 U 盘前必须调用。
+  否则提权后的管理员令牌仍属 Users 组，Deny 优先会导致写 Start=3 失败。"""
+  if os.name != 'nt':
+    return True, 'skip'
+  try:
+    ps = ("$p='HKLM:\\%s'; $acl=Get-Acl $p; "
+          "$ids=@('Users','用户','Authenticated Users','经过身份验证的用户'); "
+          "foreach($id in $ids){ "
+          "  try{ $rule=New-Object System.Security.AccessControl.RegistryAccessRule("
+          "$id,'SetValue,Delete,ChangePermissions','Deny'); "
+          "$acl.RemoveAccessRule($rule)|Out-Null }catch{} }; "
+          "Set-Acl $p $acl" % USB_SERVICE_KEY)
+    r = subprocess.run(['powershell', '-NoProfile', '-NonInteractive',
+                        '-ExecutionPolicy', 'Bypass', '-Command', ps],
+                       capture_output=True, text=True, timeout=15)
+    if r.returncode == 0:
+      return True, '已移除拒绝写入 ACL'
+    return False, (r.stderr or r.stdout or '')[:120]
+  except Exception as e:
+    return False, str(e)[:120]
+
 def usb_apply(action):
   """执行 U 盘指令：action=disable(4)/enable(3)。返回 (ok, msg)。"""
   if action not in ('disable', 'enable'):
     return False, '未知指令：%s' % action
   start = 4 if action == 'disable' else 3
   with _usb_lock:
+    acl_msg = ''
+    if action == 'enable':
+      # 恢复前先移除禁用时加的拒绝写入 ACL，否则管理员令牌仍属 Users 组会被拒写
+      aok, amsg = _usb_acl_remove()
+      if not aok:
+        acl_msg = '；移除ACL失败 ' + amsg
     ok, msg = _usb_reg_set(start)
     if not ok:
       _usb_log('执行失败 %s：%s' % (action, msg))
       return False, msg
     _usb_write_target(start)
-    # 禁用时加固 ACL 防普通用户改回；恢复时不做 ACL 变更
-    acl_msg = ''
+    # 禁用时加固 ACL 防普通用户改回；恢复时已在上游移除 ACL
     if action == 'disable':
       aok, amsg = _usb_acl_harden()
-      acl_msg = ('；ACL ' + amsg) if not aok else ''
+      if not aok:
+        acl_msg = ('；ACL ' + amsg)
     _usb_log('执行成功 %s（Start=%d）%s' % (action, start, acl_msg))
     return True, '已%s U 盘%s' % ('禁用' if action == 'disable' else '恢复', acl_msg)
 
@@ -295,6 +347,9 @@ def usb_guard_loop(host, mac):
           except Exception:
             cur = None
         if cur is not None and int(cur) != int(target):
+          # 期望为恢复(3)时先移除拒绝 ACL，避免管理员回写被拒
+          if int(target) == 3 and os.name == 'nt':
+            _usb_acl_remove()
           ok, msg = _usb_reg_set(target)
           _usb_log('守护回写：期望 %s 实际 %s → %s' % (target, cur, '成功' if ok else msg))
     except Exception as e:
@@ -521,6 +576,10 @@ def Launcher():
   window.close()
 
 if __name__ == '__main__':
+  # U 盘管控需写 HKLM 注册表：启动即自动提权（UAC 会弹一次确认），
+  # 提权成功会重启为新进程，当前进程直接退出；已是管理员则正常继续。
+  if run_as_admin():
+    sys.exit(0)
   # 启动 U 盘管控后台服务（轮询领取指令 + 守护防篡改），失败不影响报修主界面
   try:
     start_usb_service(host, get_mac())
