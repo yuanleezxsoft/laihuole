@@ -213,16 +213,49 @@ local_ip = get_local_ip()
 #         PowerShell 给注册表键加"拒绝写入"ACL（Windows 自带，无第三方依赖）。
 # ================================================================
 USB_SERVICE_KEY = r'SYSTEM\CurrentControlSet\Services\USBSTOR'
-USB_TARGET_FILE = os.path.join(app_dir(), '_usb_target.json')  # 期望状态（禁用=4/恢复=3）
-USB_LOG_FILE = os.path.join(app_dir(), '_usb_exec.log')
+def _usb_state_file():
+  """U 盘期望状态存到隐蔽位置：Windows 放用户目录隐藏文件夹，不出现在程序目录。"""
+  try:
+    if os.name == 'nt':
+      base = os.environ.get('APPDATA') or os.environ.get('LOCALAPPDATA')
+      if base:
+        d = os.path.join(base, '.clxcfg')
+        try:
+          os.makedirs(d, exist_ok=True)
+        except Exception:
+          pass
+        return os.path.join(d, 'usb.state')
+  except Exception:
+    pass
+  return os.path.join(app_dir(), '.usb.state')
+
+USB_TARGET_FILE = _usb_state_file()   # 期望状态（禁用=4/恢复=3），隐蔽存放
 _usb_lock = threading.Lock()
 
 def _usb_log(msg):
+  """不再输出本地 .log 日志；诊断信息仍通过 /api/usb/result 回报到管理端。"""
+  return
+
+def _usb_migrate_state():
+  """升级兼容：把旧版程序目录的 _usb_target.json 迁到隐蔽位置，并清理旧状态/日志文件。"""
+  old_state = os.path.join(app_dir(), '_usb_target.json')
+  old_log = os.path.join(app_dir(), '_usb_exec.log')
   try:
-    with open(USB_LOG_FILE, 'a', encoding='utf-8') as f:
-      f.write(time.strftime('%Y-%m-%d %H:%M:%S') + ' ' + str(msg) + '\n')
+    if os.path.exists(old_state) and not os.path.exists(USB_TARGET_FILE):
+      with open(old_state, encoding='utf-8') as f:
+        data = json.load(f)
+      with open(USB_TARGET_FILE, 'w', encoding='utf-8') as f:
+        json.dump(data, f)
   except Exception:
     pass
+  for p in (old_state, old_log):
+    try:
+      if os.path.exists(p):
+        os.remove(p)
+    except Exception:
+      pass
+
+_usb_migrate_state()
 
 def _usb_read_target():
   """读取本机期望的 USBSTOR Start 值（4=禁用，3=恢复；None=未设置）。"""

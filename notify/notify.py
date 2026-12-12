@@ -2145,10 +2145,19 @@ class App:
             self._mgmt_submit(client, '/api/usb/command',
                               {'mac': mac, 'action': action}, reload_dialog)
 
+        def clear_log():
+            if not messagebox.askyesno(
+                    '清除指令记录', '确定清除全部 U 盘指令记录吗？\n'
+                    '（仅清除记录，不影响终端当前 U 盘状态）', parent=top):
+                return
+            self._mgmt_submit(client, '/api/usb/log/clear', {}, reload_dialog)
+
         ttk.Button(bar, text='禁用 U 盘', command=lambda: send('disable'),
                    width=12).pack(side=tk.LEFT, padx=2)
         ttk.Button(bar, text='恢复 U 盘', command=lambda: send('enable'),
                    width=12).pack(side=tk.LEFT, padx=2)
+        ttk.Button(bar, text='清除指令记录', command=clear_log,
+                   width=14).pack(side=tk.LEFT, padx=2)
         ttk.Button(bar, text='刷新', command=lambda: (top.destroy(), self._open_usb()),
                    width=10).pack(side=tk.LEFT, padx=2)
         ttk.Button(bar, text='关闭', command=top.destroy, width=10).pack(side=tk.RIGHT, padx=2)

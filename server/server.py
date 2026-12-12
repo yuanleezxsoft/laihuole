@@ -1161,6 +1161,16 @@ def api_usb_log():
     return jsonify(ok=True, log=[dict(r) for r in rows])
 
 
+@app.route('/api/usb/log/clear', methods=['POST'])
+@super_admin_required
+def api_usb_log_clear():
+    """清除全部 U 盘指令记录（仅 admin 账号）；不影响终端当前状态与期望状态。"""
+    cnt = q1('SELECT COUNT(*) AS c FROM usb_commands')['c']
+    q('DELETE FROM usb_commands')
+    db().commit()
+    return jsonify(ok=True, msg='已清除 %d 条指令记录' % cnt)
+
+
 @app.route('/api/usb/pending/<mac>')
 def api_usb_pending(mac):
     """报修端轮询领取待执行指令（凭 MAC，无需登录）。领取即标记 sent 防重复；
@@ -1995,7 +2005,7 @@ def web_usb():
 {% endfor %}
 {% if not terminals %}<tr><td colspan="7" class="muted">暂无终端记录</td></tr>{% endif %}
 </table></div>
-<div class="card"><h3>指令记录</h3>
+<div class="card"><h3>指令记录 <button class="btn sm red" style="float:right" onclick="clearLog()">清除记录</button></h3>
 <table><tr><th>时间</th><th>MAC</th><th>指令</th><th>状态</th><th>操作人</th><th>结果</th></tr>
 {% for l in log %}
 <tr><td class="muted">{{ l['created_at'] }}</td><td class="muted">{{ l['mac'] }}</td>
@@ -2015,6 +2025,10 @@ async function send(mac,action){var label=action==='disable'?'禁用':'恢复';
  if(!confirm('确定向终端 '+mac+' 下发「'+label+' U 盘」指令吗？'))return;
  var d=await api('/api/usb/command',{json:{mac:mac,action:action}});
  toast(d.msg||'');if(d.ok)setTimeout(function(){location.reload();},800);}
+async function clearLog(){
+ if(!confirm('确定清除全部 U 盘指令记录吗？（不影响终端当前 U 盘状态）'))return;
+ var d=await api('/api/usb/log/clear',{json:{}});
+ toast(d.msg||'清除完成');if(d.ok)setTimeout(function(){location.reload();},600);}
 document.querySelectorAll('nav a').forEach(function(a){if(a.dataset.page==='usb')a.className='on';});
 </script>
 """
