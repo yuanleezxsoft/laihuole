@@ -1,0 +1,54 @@
+name: 编译报修端 Win7 兼容版
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'build_ci_win7.py'
+      - 'cailaixiu/**'
+      - '.github/workflows/build-win7.yml'
+
+jobs:
+  build-win7:
+    runs-on: windows-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      # Python 3.8 是官方最后支持 Windows 7 的版本；3.9+ 的 DLL 依赖
+      # Win8.1+ 系统库，exe 在 Win7 上会报 "Error loading Python DLL"。
+      - name: 设置 Python 3.8（Win7 兼容）
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.8'
+          architecture: 'x64'
+
+      - name: 安装 Win7 兼容版本依赖
+        shell: bash
+        run: |
+          set -e
+          python -m pip install --upgrade "pip<25"
+          pip install "pyinstaller==5.13.2"
+          pip install "requests==2.31.0"
+          pip install "pillow==9.5.0"
+          pip install "psutil==5.9.8"
+          pip install "peewee==3.17.6"
+          pip install "pysimplegui==4.60.5.1"
+          python -c "import sys, PySimpleGUI, requests, PIL, psutil, peewee; print('py', sys.version.split()[0], '| imports OK')"
+
+      - name: 编译报修端 Win7 版
+        shell: bash
+        run: |
+          set -e
+          python build_ci_win7.py
+        env:
+          PYTHONIOENCODING: utf-8
+          PYTHONUTF8: '1'
+
+      - name: 上传 Win7 版产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: 工单报修系统-报修端Win7版
+          path: artifacts_win7/*.exe
+          if-no-files-found: error
