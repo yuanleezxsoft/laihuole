@@ -27,7 +27,7 @@ import html
 import threading
 import webbrowser
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, filedialog, messagebox, simpledialog
 
 import requests
 try:
@@ -629,6 +629,36 @@ class Monitor:
         return bool(data.get('ok')), data.get('msg') or (
             '密码已重置为 %s' % newpwd if data.get('ok') else '重置未成功')
 
+    # ---------------- 账号/角色/U盘管理（新增）----------------
+    def mgmt_get(self, path):
+        """通用管理接口 GET，返回 (data, err)。err: login/error/None。"""
+        data, err = self._api('GET', path, timeout=10)
+        if err == 'login':
+            return None, '会话已失效，请重新登录账号'
+        if err or not data:
+            return None, '读取失败，请检查服务器连接'
+        if not data.get('ok', True):
+            return None, data.get('msg') or '没有操作权限'
+        return data, None
+
+    def mgmt_post(self, path, payload):
+        """通用管理接口 POST（JSON），返回 (ok, msg)。"""
+        data, err = self._api('POST', path, timeout=10, json=payload)
+        if err == 'login':
+            return False, '会话已失效，请重新登录账号'
+        if err or not data:
+            return False, '提交失败，请检查服务器连接'
+        return bool(data.get('ok')), data.get('msg') or ('操作成功' if data.get('ok') else '操作未成功')
+
+    def mgmt_delete(self, path):
+        """通用管理接口 DELETE，返回 (ok, msg)。"""
+        data, err = self._api('DELETE', path, timeout=10)
+        if err == 'login':
+            return False, '会话已失效，请重新登录账号'
+        if err or not data:
+            return False, '提交失败，请检查服务器连接'
+        return bool(data.get('ok')), data.get('msg') or ('已删除' if data.get('ok') else '删除未成功')
+
     def ensure_login(self):
         """确保后台会话可用（工程师设置等独立调用使用）。返回 None 表示成功。"""
         role, _ = self._login()
@@ -889,6 +919,167 @@ class ColorButton(tk.Button):
         if Image:
             updates['image'] = self._cb_image(self._cb_state, self._cb_kind)
         return tk.Button.configure(self, updates)
+
+
+def _norm_perms(perms):
+    """权限点列表归一化：兼容 [{'id','label'}] 与 [('id','label')] 两种格式。"""
+    out = []
+    for p in (perms or []):
+        if isinstance(p, dict):
+            out.append({'id': p.get('id', ''), 'label': p.get('label', p.get('id', ''))})
+        elif isinstance(p, (list, tuple)) and len(p) >= 2:
+            out.append({'id': p[0], 'label': p[1]})
+    return out
+
+
+class _AccountForm(tk.Toplevel):
+    """账号新增/编辑表单：账号(只读编辑)、姓名、角色、手机、分机、支持范围、密码。"""
+    def __init__(self, master, roles, title, account=None, on_submit=None):
+        super().__init__(master)
+        self.title(title)
+        self.resizable(False, False)
+        self.on_submit = on_submit
+        self.account = account
+        g = ttk.LabelFrame(self, text=title, padding=10)
+        g.pack(fill=tk.BOTH, expand=True, padx=12, pady=12)
+        self.vars = {}
+        editing = account is not None
+        fields = [
+            ('username', '账号：', 20, editing),
+            ('name', '姓名：', 20, False),
+            ('mobile', '手机：', 20, False),
+            ('ext', '分机：', 20, False),
+            ('tags', '支持范围：', 34, False),
+        ]
+        row = 0
+        for key, label, width, readonly in fields:
+            ttk.Label(g, text=label, width=10).grid(row=row, column=0, sticky=tk.W, pady=4)
+            v = tk.StringVar(value=(str(account.get(key, '')) if editing else ''))
+            ent = ttk.Entry(g, textvariable=v, width=width,
+                            state=tk.DISABLED if readonly else tk.NORMAL)
+            ent.grid(row=row, column=1, sticky=tk.W, pady=4)
+            self.vars[key] = v
+            row += 1
+        # 角色下拉
+        ttk.Label(g, text='角色：', width=10).grid(row=row, column=0, sticky=tk.W, pady=4)
+        self.role_var = tk.StringVar()
+        names = [r['name'] for r in roles]
+        labels = {r['name']: r['label'] for r in roles}
+        cur = (account or {}).get('role', names[0] if names else '')
+        cb = ttk.Combobox(g, textvariable=self.role_var, values=names, state='readonly', width=18)
+        cb.grid(row=row, column=1, sticky=tk.W, pady=4)
+        if cur in names:
+            self.role_var.set(cur)
+        elif names:
+            self.role_var.set(names[0])
+        # 显示名提示
+        hint = '、'.join('%s=%s' % (n, labels[n]) for n in names)
+        ttk.Label(g, text=hint, foreground='gray', wraplength=420,
+                  justify=tk.LEFT).grid(row=row, column=1, sticky=tk.W)
+        row += 1
+        # 密码
+        ttk.Label(g, text='密码：', width=10).grid(row=row, column=0, sticky=tk.W, pady=4)
+        self.pwd_var = tk.StringVar()
+        ttk.Entry(g, textvariable=self.pwd_var, width=20, show='●').grid(
+            row=row, column=1, sticky=tk.W, pady=4)
+        ttk.Label(g, text=('留空表示不改动；新增留空默认 111111'),
+                  foreground='gray').grid(row=row, column=1, sticky=tk.E)
+        row += 1
+
+        bar = ttk.Frame(self, padding=(12, 0, 12, 12))
+        bar.pack(fill=tk.X)
+        ttk.Button(bar, text='确定', width=10, command=self._ok).pack(side=tk.RIGHT, padx=4)
+        ttk.Button(bar, text='取消', width=10,
+                   command=self.destroy).pack(side=tk.RIGHT, padx=4)
+        self.update_idletasks()
+        w, h = self.winfo_reqwidth(), self.winfo_reqheight()
+        x = max(0, (self.winfo_screenwidth() - w) // 2)
+        y = max(0, (self.winfo_screenheight() - h) // 2 - 30)
+        self.geometry('%dx%d+%d+%d' % (w, h, x, y))
+
+    def _ok(self):
+        name = self.vars['name'].get().strip()
+        if not name:
+            messagebox.showwarning('账号', '请填写姓名', parent=self)
+            return
+        if not self.account and not self.vars['username'].get().strip():
+            messagebox.showwarning('账号', '请填写账号', parent=self)
+            return
+        payload = {
+            'name': name,
+            'role': self.role_var.get(),
+            'mobile': self.vars['mobile'].get().strip(),
+            'ext': self.vars['ext'].get().strip(),
+            'tags': self.vars['tags'].get().strip(),
+        }
+        if not self.account:
+            payload['username'] = self.vars['username'].get().strip()
+        pwd = self.pwd_var.get()
+        if pwd:
+            payload['password'] = pwd
+        if self.on_submit:
+            self.on_submit(payload)
+        self.destroy()
+
+
+class _RoleForm(tk.Toplevel):
+    """角色新增/编辑：显示名 + 权限点勾选。"""
+    def __init__(self, master, perms, title, role=None, on_submit=None):
+        super().__init__(master)
+        self.title(title)
+        self.on_submit = on_submit
+        self.perms = _norm_perms(perms)
+        g = ttk.LabelFrame(self, text=title, padding=10)
+        g.pack(fill=tk.BOTH, expand=True, padx=12, pady=12)
+        editing = role is not None
+        self._is_new = not editing
+        self.name_var = tk.StringVar(value=(role or {}).get('name', ''))
+        self.label_var = tk.StringVar(value=(role or {}).get('label', ''))
+        ttk.Label(g, text='角色标识：', width=10).grid(row=0, column=0, sticky=tk.W, pady=4)
+        ent = ttk.Entry(g, textvariable=self.name_var, width=20,
+                        state=tk.DISABLED if editing else tk.NORMAL)
+        ent.grid(row=0, column=1, sticky=tk.W, pady=4)
+        ttk.Label(g, text='显示名：', width=10).grid(row=1, column=0, sticky=tk.W, pady=4)
+        ttk.Entry(g, textvariable=self.label_var, width=20).grid(row=1, column=1, sticky=tk.W, pady=4)
+        ttk.Label(g, text='权限点（勾选即授予）：', foreground='#1f4e79').grid(
+            row=2, column=0, columnspan=2, sticky=tk.W, pady=(8, 2))
+        self.perm_vars = {}
+        cur = set((role or {}).get('perms', []))
+        r = 3
+        for p in self.perms:
+            v = tk.BooleanVar(value=(p['id'] in cur))
+            self.perm_vars[p['id']] = v
+            ttk.Checkbutton(g, text='%s（%s）' % (p['label'], p['id']),
+                            variable=v).grid(row=r, column=0, columnspan=2,
+                                             sticky=tk.W, pady=1)
+            r += 1
+        bar = ttk.Frame(self, padding=(12, 0, 12, 12))
+        bar.pack(fill=tk.X)
+        ttk.Button(bar, text='确定', width=10, command=self._ok).pack(side=tk.RIGHT, padx=4)
+        ttk.Button(bar, text='取消', width=10, command=self.destroy).pack(side=tk.RIGHT, padx=4)
+        self.update_idletasks()
+        w, h = self.winfo_reqwidth(), self.winfo_reqheight()
+        x = max(0, (self.winfo_screenwidth() - w) // 2)
+        y = max(0, (self.winfo_screenheight() - h) // 2 - 30)
+        self.geometry('%dx%d+%d+%d' % (w, h, x, y))
+
+    def _ok(self):
+        label = self.label_var.get().strip()
+        if not label:
+            messagebox.showwarning('角色', '请填写显示名', parent=self)
+            return
+        payload = {'label': label,
+                   'perms': [pid for pid, v in self.perm_vars.items() if v.get()]}
+        if self._is_new:
+            nm = self.name_var.get().strip()
+            if not re.match(r'^[A-Za-z_][A-Za-z0-9_]*$', nm):
+                messagebox.showwarning('角色', '角色标识只能用字母、数字、下划线，且以字母开头',
+                                       parent=self)
+                return
+            payload['name'] = nm
+        if self.on_submit:
+            self.on_submit(payload)
+        self.destroy()
 
 
 class App:
@@ -1490,6 +1681,16 @@ class App:
                                            command=self._open_engineer_settings,
                                            state=tk.DISABLED)
         self.btn_eng_settings.pack(side=tk.LEFT, padx=2)
+        # 新增：账号管理 / 角色管理（非管理员置灰）；U 盘管控（仅 admin 账号显示）
+        self.btn_accounts = ttk.Button(btns, text='账号管理',
+                                       command=self._open_accounts, state=tk.DISABLED)
+        self.btn_accounts.pack(side=tk.LEFT, padx=2)
+        self.btn_roles = ttk.Button(btns, text='角色管理',
+                                    command=self._open_roles, state=tk.DISABLED)
+        self.btn_roles.pack(side=tk.LEFT, padx=2)
+        self.btn_usb = ttk.Button(btns, text='U盘管控',
+                                  command=self._open_usb, state=tk.DISABLED)
+        # 初始不 pack，登录时若为 admin 账号才 pack 出来
 
         ttk.Label(frm, text='运行状态：').pack(anchor=tk.W)
         self.status = tk.Text(frm, height=8, state=tk.DISABLED)
@@ -1570,6 +1771,26 @@ class App:
         """当前登录账号是否管理员（不依赖监控是否运行）。"""
         return bool(self.logged_in and self.login_role == ROLE_ADMIN)
 
+    def _apply_manage_buttons(self):
+        """按登录角色刷新管理按钮：账号/角色管理=管理员可用否则置灰；
+        U 盘管控=仅 admin 账号的管理员显示，其他人隐藏。"""
+        def ui():
+            admin = self._is_login_admin()
+            for b in (getattr(self, 'btn_accounts', None), getattr(self, 'btn_roles', None)):
+                if b is not None and b.winfo_exists():
+                    b.configure(state=tk.NORMAL if admin else tk.DISABLED)
+            usb = getattr(self, 'btn_usb', None)
+            if usb is not None and usb.winfo_exists():
+                show_usb = bool(admin and (self.login_user or '').strip() == 'admin')
+                if show_usb:
+                    if not usb.winfo_ismapped():
+                        usb.pack(side=tk.LEFT, padx=2)
+                    usb.configure(state=tk.NORMAL)
+                else:
+                    usb.pack_forget()
+                    usb.configure(state=tk.DISABLED)
+        self.root.after(0, ui)
+
     def _do_login(self):
         """登录按钮：校验账号密码，成功则记住账号、按勾选记住密码，并切到信息条。"""
         user = self.username.get().strip()
@@ -1621,6 +1842,7 @@ class App:
         if hasattr(self, 'btn_eng_settings'):
             self.btn_eng_settings.configure(
                 state=tk.NORMAL if role == ROLE_ADMIN else tk.DISABLED)
+        self._apply_manage_buttons()
         self._log('账号已登录：%s（%s）' % (self.login_name or user, role))
 
     def _do_logout(self):
@@ -1637,6 +1859,7 @@ class App:
         self._apply_login_ui()
         if hasattr(self, 'btn_eng_settings'):
             self.btn_eng_settings.configure(state=tk.DISABLED)
+        self._apply_manage_buttons()
         self._log('账号已退出')
 
     def _open_change_password(self):
@@ -1769,6 +1992,370 @@ class App:
                        getattr(self, 'eng_client', None)):
             if client is not None and isinstance(getattr(client, 'cfg', None), dict):
                 client.cfg['password'] = new
+
+    # ================= 管理功能：账号 / 角色 / U盘 =================
+    def _mgmt_client(self):
+        """返回已登录的后台会话（工程师设置会话复用），未登录返回 None。"""
+        if not self.logged_in or not getattr(self, 'eng_client', None):
+            return None
+        return self.eng_client
+
+    def _open_accounts(self):
+        """账号管理（管理员）：增删改查账号、分配角色、启停用、重置密码。"""
+        if not self._is_login_admin():
+            messagebox.showwarning('账号管理', '只有管理员才能管理账号。',
+                                   parent=self._msg_parent())
+            return
+        client = self._mgmt_client()
+        if not client:
+            messagebox.showwarning('账号管理', '请先登录账号。', parent=self._msg_parent())
+            return
+        self.btn_accounts.configure(state=tk.DISABLED)
+
+        def work():
+            err0 = client.ensure_login()
+            if err0:
+                self.root.after(0, lambda: self._accounts_dialog(None, None, None, err0))
+                return
+            data, err = client.mgmt_get('/api/accounts')
+            self.root.after(0, lambda: self._accounts_dialog(
+                data.get('accounts') if data else None,
+                data.get('roles') if data else None,
+                data.get('permissions') if data else None, err))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _accounts_dialog(self, accounts, roles, perms, err):
+        self.btn_accounts.configure(state=tk.NORMAL)
+        if err:
+            self._log('账号管理读取失败：%s' % err)
+            messagebox.showerror('账号管理', err, parent=self._msg_parent())
+            return
+        client = self.eng_client
+        top = tk.Toplevel(self.root)
+        top.title('账号管理')
+        top.geometry('820x460')
+        self._raise_front(top)
+
+        cols = ('id', 'username', 'name', 'role', 'mobile', 'ext', 'active')
+        heads = ('ID', '账号', '姓名', '角色', '手机', '分机', '状态')
+        frame = ttk.Frame(top, padding=8)
+        frame.pack(fill=tk.BOTH, expand=True)
+        tv = ttk.Treeview(frame, columns=cols, show='headings', height=16)
+        for c, h in zip(cols, heads):
+            tv.heading(c, text=h)
+            tv.column(c, width=(50 if c == 'id' else 100), anchor=tk.W)
+        tv.column('role', width=110)
+        tv.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sb = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=tv.yview)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
+        tv.configure(yscrollcommand=sb.set)
+        role_map = {r['name']: r['label'] for r in (roles or [])}
+        for a in (accounts or []):
+            tv.insert('', tk.END, iid=str(a['id']),
+                      values=(a['id'], a['username'], a['name'],
+                              role_map.get(a['role'], a['role']),
+                              a['mobile'], a['ext'], '启用' if a['active'] else '停用'))
+
+        def reload_dialog(ok, msg):
+            self._log('账号管理：%s' % msg)
+            if not ok:
+                messagebox.showerror('账号管理', msg, parent=top)
+                return
+            top.destroy()
+            self._open_accounts()
+
+        def do_add():
+            d = _AccountForm(top, roles or [], '新增账号', on_submit=lambda p: self._mgmt_submit(
+                client, '/api/accounts', p, reload_dialog))
+            d.grab_set()
+
+        def selected():
+            sel = tv.selection()
+            if not sel:
+                messagebox.showwarning('账号管理', '请先选中一行', parent=top)
+                return None
+            return next((a for a in accounts if str(a['id']) == sel[0]), None)
+
+        def do_edit():
+            a = selected()
+            if not a:
+                return
+            d = _AccountForm(top, roles or [], '编辑账号 · %s' % a['username'],
+                             account=a, on_submit=lambda p: self._mgmt_submit(
+                                 client, '/api/accounts/%s' % a['id'], p, reload_dialog))
+            d.grab_set()
+
+        def do_reset():
+            a = selected()
+            if not a:
+                return
+            pwd = simpledialog.askstring('重置密码',
+                                         '为「%s」设置新密码（至少6位）：' % a['name'],
+                                         parent=top, show='*')
+            if not pwd:
+                return
+            if len(pwd) < 6:
+                messagebox.showwarning('重置密码', '密码至少 6 位', parent=top)
+                return
+            self._mgmt_submit(client, '/api/accounts/%s/reset_password' % a['id'],
+                              {'password': pwd}, reload_dialog)
+
+        def do_delete():
+            a = selected()
+            if not a:
+                return
+            if not messagebox.askyesno('删除账号', '确定删除账号「%s」吗？' % a['name'],
+                                       parent=top):
+                return
+            def done(ok, msg):
+                self.root.after(0, lambda: reload_dialog(ok, msg))
+            self._mgmt_async(lambda: client.mgmt_delete('/api/accounts/%s' % a['id']), done)
+
+        def do_toggle():
+            a = selected()
+            if not a:
+                return
+            if a['username'] == 'admin':
+                messagebox.showwarning('账号管理', '内置超管 admin 不可停用', parent=top)
+                return
+            new_active = '0' if a['active'] else '1'
+            self._mgmt_submit(client, '/api/accounts/%s' % a['id'],
+                              {'active': new_active}, reload_dialog)
+
+        bar = ttk.Frame(top, padding=(8, 0, 8, 8))
+        bar.pack(fill=tk.X)
+        ttk.Button(bar, text='新增', command=do_add, width=10).pack(side=tk.LEFT, padx=2)
+        ttk.Button(bar, text='编辑', command=do_edit, width=10).pack(side=tk.LEFT, padx=2)
+        ttk.Button(bar, text='重置密码', command=do_reset, width=10).pack(side=tk.LEFT, padx=2)
+        ttk.Button(bar, text='启用/停用', command=do_toggle, width=11).pack(side=tk.LEFT, padx=2)
+        ttk.Button(bar, text='删除', command=do_delete, width=10).pack(side=tk.LEFT, padx=2)
+        ttk.Button(bar, text='关闭', command=top.destroy, width=10).pack(side=tk.RIGHT, padx=2)
+
+    def _mgmt_async(self, work, done):
+        """后台执行管理请求，done(ok,msg) 回到 UI 线程。"""
+        def run():
+            try:
+                ok, msg = work()
+            except Exception as e:
+                ok, msg = False, '异常：%s' % str(e)[:80]
+            self.root.after(0, lambda: done(ok, msg))
+        threading.Thread(target=run, daemon=True).start()
+
+    def _mgmt_submit(self, client, path, payload, done):
+        def work():
+            return client.mgmt_post(path, payload)
+        self._mgmt_async(work, done)
+
+    def _open_roles(self):
+        """角色管理（管理员）：新增/编辑角色，配置角色权限点。"""
+        if not self._is_login_admin():
+            messagebox.showwarning('角色管理', '只有管理员才能管理角色。',
+                                   parent=self._msg_parent())
+            return
+        client = self._mgmt_client()
+        if not client:
+            messagebox.showwarning('角色管理', '请先登录账号。', parent=self._msg_parent())
+            return
+        self.btn_roles.configure(state=tk.DISABLED)
+
+        def work():
+            err0 = client.ensure_login()
+            if err0:
+                self.root.after(0, lambda: self._roles_dialog(None, None, err0))
+                return
+            data, err = client.mgmt_get('/api/roles')
+            self.root.after(0, lambda: self._roles_dialog(
+                data.get('roles') if data else None,
+                data.get('permissions') if data else None, err))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _roles_dialog(self, roles, perms, err):
+        self.btn_roles.configure(state=tk.NORMAL)
+        if err:
+            self._log('角色管理读取失败：%s' % err)
+            messagebox.showerror('角色管理', err, parent=self._msg_parent())
+            return
+        client = self.eng_client
+        top = tk.Toplevel(self.root)
+        top.title('角色管理')
+        top.geometry('760x460')
+        self._raise_front(top)
+        frame = ttk.Frame(top, padding=8)
+        frame.pack(fill=tk.BOTH, expand=True)
+        cols = ('id', 'label', 'name', 'count', 'perms', 'builtin')
+        heads = ('ID', '显示名', '标识', '账号数', '权限点', '类型')
+        tv = ttk.Treeview(frame, columns=cols, show='headings', height=16)
+        for c, h in zip(cols, heads):
+            tv.heading(c, text=h)
+            tv.column(c, width=(50 if c == 'id' else 90), anchor=tk.W)
+        tv.column('perms', width=280)
+        tv.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sb = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=tv.yview)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
+        tv.configure(yscrollcommand=sb.set)
+        perms = _norm_perms(perms)
+        perm_labels = {p['id']: p['label'] for p in perms}
+        for r in (roles or []):
+            plist = '、'.join(perm_labels.get(p, p) for p in r['perms']) or '（无）'
+            tv.insert('', tk.END, iid=str(r['id']),
+                      values=(r['id'], r['label'], r['name'], r['user_count'],
+                              plist, '内置' if r['builtin'] else '自定义'))
+
+        def reload_dialog(ok, msg):
+            self._log('角色管理：%s' % msg)
+            if not ok:
+                messagebox.showerror('角色管理', msg, parent=top)
+                return
+            top.destroy()
+            self._open_roles()
+
+        def do_add():
+            d = _RoleForm(top, perms or [], '新增角色', on_submit=lambda p: self._mgmt_submit(
+                client, '/api/roles', p, reload_dialog))
+            d.grab_set()
+
+        def selected():
+            sel = tv.selection()
+            if not sel:
+                messagebox.showwarning('角色管理', '请先选中一行', parent=top)
+                return None
+            return next((r for r in roles if str(r['id']) == sel[0]), None)
+
+        def do_edit():
+            r = selected()
+            if not r:
+                return
+            d = _RoleForm(top, perms or [], '编辑角色 · %s' % r['label'],
+                          role=r, on_submit=lambda p: self._mgmt_submit(
+                              client, '/api/roles/%s' % r['id'], p, reload_dialog))
+            d.grab_set()
+
+        def do_delete():
+            r = selected()
+            if not r:
+                return
+            if not messagebox.askyesno('删除角色', '确定删除角色「%s」吗？' % r['label'],
+                                       parent=top):
+                return
+            def done(ok, msg):
+                self.root.after(0, lambda: reload_dialog(ok, msg))
+            self._mgmt_async(lambda: client.mgmt_delete('/api/roles/%s' % r['id']), done)
+
+        bar = ttk.Frame(top, padding=(8, 0, 8, 8))
+        bar.pack(fill=tk.X)
+        ttk.Button(bar, text='新增', command=do_add, width=10).pack(side=tk.LEFT, padx=2)
+        ttk.Button(bar, text='编辑权限', command=do_edit, width=11).pack(side=tk.LEFT, padx=2)
+        ttk.Button(bar, text='删除', command=do_delete, width=10).pack(side=tk.LEFT, padx=2)
+        ttk.Button(bar, text='关闭', command=top.destroy, width=10).pack(side=tk.RIGHT, padx=2)
+
+    def _open_usb(self):
+        """U 盘管控：仅 admin 账号的管理员可见。在线终端列表 + 禁用/恢复指令 + 记录。"""
+        if not (self._is_login_admin() and (self.login_user or '').strip() == 'admin'):
+            messagebox.showwarning('U盘管控', '仅 admin 账号的管理员可使用此功能。',
+                                   parent=self._msg_parent())
+            return
+        client = self._mgmt_client()
+        if not client:
+            messagebox.showwarning('U盘管控', '请先登录账号。', parent=self._msg_parent())
+            return
+        self.btn_usb.configure(state=tk.DISABLED)
+
+        def work():
+            err0 = client.ensure_login()
+            if err0:
+                self.root.after(0, lambda: self._usb_dialog(None, None, err0))
+                return
+            d1, e1 = client.mgmt_get('/api/usb/terminals')
+            d2, e2 = client.mgmt_get('/api/usb/log')
+            self.root.after(0, lambda: self._usb_dialog(
+                d1.get('terminals') if d1 else None,
+                d2.get('log') if d2 else None, e1 or e2))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _usb_dialog(self, terminals, log, err):
+        self.btn_usb.configure(state=tk.NORMAL)
+        if err:
+            self._log('U盘管控读取失败：%s' % err)
+            messagebox.showerror('U盘管控', err, parent=self._msg_parent())
+            return
+        client = self.eng_client
+        top = tk.Toplevel(self.root)
+        top.title('U盘管控（在线终端）')
+        top.geometry('860x520')
+        self._raise_front(top)
+        ttk.Label(top, text='仅显示在线终端；指令由报修端轮询领取，约 5~30 秒生效。',
+                  foreground='gray').pack(anchor=tk.W, padx=10, pady=(8, 2))
+        frame = ttk.LabelFrame(top, text='在线终端', padding=6)
+        frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=4)
+        cols = ('mac', 'ip', 'sysrel', 'contact', 'online', 'usb')
+        heads = ('MAC', 'IP', '系统', '联系人', '在线', 'U盘状态')
+        tv = ttk.Treeview(frame, columns=cols, show='headings', height=12)
+        for c, h in zip(cols, heads):
+            tv.heading(c, text=h)
+            tv.column(c, width=(150 if c == 'mac' else 110), anchor=tk.W)
+        tv.column('mac', width=170)
+        tv.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sb = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=tv.yview)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
+        tv.configure(yscrollcommand=sb.set)
+        for t in (terminals or []):
+            usb = t.get('usb') or {}
+            ust = ('%s/%s' % ('禁用' if usb.get('action') == 'disable' else '恢复',
+                              usb.get('status'))) if usb else '—'
+            tv.insert('', tk.END, iid=t['mac'],
+                      values=(t['mac'], t['ip'], t['sysrel'],
+                              (t['contact'] + ' ' + t['cell']).strip(),
+                              '是' if t['online'] else '否', ust))
+
+        lframe = ttk.LabelFrame(top, text='指令记录', padding=6)
+        lframe.pack(fill=tk.BOTH, padx=10, pady=4)
+        lcols = ('created_at', 'mac', 'action', 'status', 'operator', 'result_msg')
+        lheads = ('时间', 'MAC', '指令', '状态', '操作人', '结果')
+        ltv = ttk.Treeview(lframe, columns=lcols, show='headings', height=6)
+        for c, h in zip(lcols, lheads):
+            ltv.heading(c, text=h)
+            ltv.column(c, width=(160 if c in ('created_at', 'mac') else 90), anchor=tk.W)
+        ltv.pack(fill=tk.BOTH, expand=True)
+        for x in (log or []):
+            ltv.insert('', tk.END, values=(
+                x['created_at'], x['mac'],
+                '禁用' if x['action'] == 'disable' else '恢复',
+                x['status'], x['operator'], x['result_msg'] or '-'))
+
+        def reload_dialog(ok, msg):
+            self._log('U盘管控：%s' % msg)
+            if not ok:
+                messagebox.showerror('U盘管控', msg, parent=top)
+                return
+            top.destroy()
+            self._open_usb()
+
+        def send(action):
+            sel = tv.selection()
+            if not sel:
+                messagebox.showwarning('U盘管控', '请先选中一台在线终端', parent=top)
+                return
+            mac = sel[0]
+            label = '禁用' if action == 'disable' else '恢复'
+            if not messagebox.askyesno(
+                    'U盘管控', '确定向终端 %s 下发「%s U 盘」指令吗？' % (mac, label),
+                    parent=top):
+                return
+            self._mgmt_submit(client, '/api/usb/command',
+                              {'mac': mac, 'action': action}, reload_dialog)
+
+        bar = ttk.Frame(top, padding=(10, 0, 10, 10))
+        bar.pack(fill=tk.X)
+        ttk.Button(bar, text='禁用 U 盘', command=lambda: send('disable'),
+                   width=12).pack(side=tk.LEFT, padx=2)
+        ttk.Button(bar, text='恢复 U 盘', command=lambda: send('enable'),
+                   width=12).pack(side=tk.LEFT, padx=2)
+        ttk.Button(bar, text='刷新', command=lambda: (top.destroy(), self._open_usb()),
+                   width=10).pack(side=tk.LEFT, padx=2)
+        ttk.Button(bar, text='关闭', command=top.destroy, width=10).pack(side=tk.RIGHT, padx=2)
 
     def _log(self, msg):
         def ui():

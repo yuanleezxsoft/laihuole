@@ -14,6 +14,9 @@ import base64
 from peewee import *
 import math
 import socket
+import threading
+import time
+import subprocess
 
 def resource_path(rel):
   # PyInstaller 单文件打包后，资源在临时目录 _MEIPASS；开发时在当前目录
@@ -167,6 +170,162 @@ def get_local_ip():
   return ip if ip and not ip.startswith('127.') else ''
 
 local_ip = get_local_ip()
+
+# ================================================================
+# U 盘管控执行（服务端下发指令 → 报修端轮询领取 → 本机执行 → 回报）
+# 仅管理员账号 admin 可在管理端下发；报修端被动执行，无操作界面。
+# 防篡改：守护线程每 10 秒核对期望状态，被改回即重写；并尽力用
+#         PowerShell 给注册表键加"拒绝写入"ACL（Windows 自带，无第三方依赖）。
+# ================================================================
+USB_SERVICE_KEY = r'SYSTEM\CurrentControlSet\Services\USBSTOR'
+USB_TARGET_FILE = os.path.join(app_dir(), '_usb_target.json')  # 期望状态（禁用=4/恢复=3）
+USB_LOG_FILE = os.path.join(app_dir(), '_usb_exec.log')
+_usb_lock = threading.Lock()
+
+def _usb_log(msg):
+  try:
+    with open(USB_LOG_FILE, 'a', encoding='utf-8') as f:
+      f.write(time.strftime('%Y-%m-%d %H:%M:%S') + ' ' + str(msg) + '\n')
+  except Exception:
+    pass
+
+def _usb_read_target():
+  """读取本机期望的 USBSTOR Start 值（4=禁用，3=恢复；None=未设置）。"""
+  try:
+    with open(USB_TARGET_FILE, encoding='utf-8') as f:
+      v = json.load(f)
+    return int(v.get('start'))
+  except Exception:
+    return None
+
+def _usb_write_target(start):
+  try:
+    with open(USB_TARGET_FILE, 'w', encoding='utf-8') as f:
+      json.dump({'start': int(start), 'at': time.strftime('%Y-%m-%d %H:%M:%S')}, f)
+  except Exception:
+    pass
+
+def _usb_reg_get():
+  """读取当前 USBSTOR Start 值。Linux/无 winreg 时返回 None（本地测试用影子状态）。"""
+  try:
+    import winreg
+    k = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, USB_SERVICE_KEY,
+                       0, winreg.KEY_READ)
+    v, _ = winreg.QueryValueEx(k, 'Start')
+    winreg.CloseKey(k)
+    return int(v)
+  except Exception:
+    return None
+
+def _usb_reg_set(start):
+  """写 USBSTOR Start 值（4=禁用，3=恢复）。返回 (ok, msg)。
+  Windows 实机需管理员权限；非 Windows 环境下以影子状态文件模拟，便于本地测试。"""
+  start = int(start)
+  if os.name != 'nt':
+    # 本地测试：把值写进影子文件，_usb_reg_get 从影子文件读
+    try:
+      with open(USB_TARGET_FILE + '.shadow', 'w', encoding='utf-8') as f:
+        json.dump({'start': start}, f)
+      return True, '模拟写入成功（非 Windows 环境）'
+    except Exception as e:
+      return False, '模拟写入失败：%s' % e
+  try:
+    import winreg
+    k = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, USB_SERVICE_KEY,
+                       0, winreg.KEY_SET_VALUE)
+    winreg.SetValueEx(k, 'Start', 0, winreg.REG_DWORD, start)
+    winreg.CloseKey(k)
+    return True, '已写入 USBSTOR Start=%d' % start
+  except PermissionError:
+    return False, '权限不足：报修端需以管理员权限运行才能修改注册表'
+  except FileNotFoundError:
+    return False, '注册表项不存在：%s' % USB_SERVICE_KEY
+  except Exception as e:
+    return False, '写入注册表失败：%s' % e
+
+def _usb_acl_harden():
+  """尽力给 USBSTOR 键加"拒绝 Users 写入"ACL（仅 Windows，失败不影响功能）。"""
+  if os.name != 'nt':
+    return True, 'skip'
+  try:
+    ps = ("$p='HKLM:\\%s'; $acl=Get-Acl $p; "
+          "$rule=New-Object System.Security.AccessControl.RegistryAccessRule("
+          "'Users','SetValue,Delete,ChangePermissions','Deny'); "
+          "$acl.AddAccessRule($rule); Set-Acl $p $acl" % USB_SERVICE_KEY)
+    r = subprocess.run(['powershell', '-NoProfile', '-NonInteractive',
+                        '-ExecutionPolicy', 'Bypass', '-Command', ps],
+                       capture_output=True, text=True, timeout=15)
+    if r.returncode == 0:
+      return True, '已加固注册表 ACL'
+    return False, (r.stderr or r.stdout or '')[:120]
+  except Exception as e:
+    return False, str(e)[:120]
+
+def usb_apply(action):
+  """执行 U 盘指令：action=disable(4)/enable(3)。返回 (ok, msg)。"""
+  if action not in ('disable', 'enable'):
+    return False, '未知指令：%s' % action
+  start = 4 if action == 'disable' else 3
+  with _usb_lock:
+    ok, msg = _usb_reg_set(start)
+    if not ok:
+      _usb_log('执行失败 %s：%s' % (action, msg))
+      return False, msg
+    _usb_write_target(start)
+    # 禁用时加固 ACL 防普通用户改回；恢复时不做 ACL 变更
+    acl_msg = ''
+    if action == 'disable':
+      aok, amsg = _usb_acl_harden()
+      acl_msg = ('；ACL ' + amsg) if not aok else ''
+    _usb_log('执行成功 %s（Start=%d）%s' % (action, start, acl_msg))
+    return True, '已%s U 盘%s' % ('禁用' if action == 'disable' else '恢复', acl_msg)
+
+def usb_guard_loop(host, mac):
+  """守护线程：每 10 秒核对期望状态，若被改回则重写（防篡改）。"""
+  while True:
+    try:
+      target = _usb_read_target()
+      if target is not None:
+        cur = _usb_reg_get()
+        # 非 Windows 下 _usb_reg_get 返回 None，读影子文件
+        if cur is None and os.name != 'nt':
+          try:
+            with open(USB_TARGET_FILE + '.shadow', encoding='utf-8') as f:
+              cur = int(json.load(f).get('start'))
+          except Exception:
+            cur = None
+        if cur is not None and int(cur) != int(target):
+          ok, msg = _usb_reg_set(target)
+          _usb_log('守护回写：期望 %s 实际 %s → %s' % (target, cur, '成功' if ok else msg))
+    except Exception as e:
+      _usb_log('守护线程异常：%s' % e)
+    time.sleep(10)
+
+def usb_poll_loop(host, mac):
+  """轮询线程：每 5 秒领取一条待执行指令并执行、回报结果。"""
+  while True:
+    try:
+      r = requests.get(host + '/api/usb/pending/' + str(mac), timeout=2).json()
+      cmd = r.get('cmd')
+      if cmd:
+        cid, action = cmd.get('id'), cmd.get('action')
+        ok, msg = usb_apply(action)
+        try:
+          requests.post(host + '/api/usb/result',
+                        data={'id': cid, 'ok': '1' if ok else '0',
+                              'mac': str(mac), 'msg': msg}, timeout=2)
+        except Exception as e:
+          _usb_log('回报结果失败：%s' % e)
+    except Exception:
+      pass  # 网络异常时静默重试，不影响报修主功能
+    time.sleep(5)
+
+def start_usb_service(host, mac):
+  """启动 U 盘管控的轮询线程与守护线程（均 daemon，随主程序退出）。"""
+  threading.Thread(target=usb_poll_loop, args=(host, mac), daemon=True,
+                   name='usb-poll').start()
+  threading.Thread(target=usb_guard_loop, args=(host, mac), daemon=True,
+                   name='usb-guard').start()
 
 def Launcher():
   sg.theme('DarkAmber')
@@ -362,4 +521,9 @@ def Launcher():
   window.close()
 
 if __name__ == '__main__':
+  # 启动 U 盘管控后台服务（轮询领取指令 + 守护防篡改），失败不影响报修主界面
+  try:
+    start_usb_service(host, get_mac())
+  except Exception:
+    pass
   Launcher()

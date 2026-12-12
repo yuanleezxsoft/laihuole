@@ -48,6 +48,25 @@ AUTO_ARCHIVE_DAYS = 7        # 已完成工单超过该天数自动归档（0=�
 TIME_FMT = '%Y-%m-%d %H:%M:%S'
 DEFAULT_RESET_PWD = '111111'
 
+# ---- 权限点（角色可配置；admin 内置角色永远拥有全部）----
+PERMISSIONS = [
+    ('ticket.view',    '查看工单'),
+    ('ticket.handle',  '处理工单（接单/完成/重做/指派/删除/归档）'),
+    ('engineer.manage','工程师管理'),
+    ('account.manage', '账号管理'),
+    ('role.manage',    '角色管理'),
+    ('usb.manage',     'U 盘管控'),
+    ('archive.view',   '归档查询'),
+    ('archive.export', '导出 CSV'),
+    ('terminal.view',  '终端列表'),
+]
+PERMISSION_IDS = [p for p, _ in PERMISSIONS]
+# 内置角色的初始权限
+BUILTIN_ROLES = {
+    'admin':    PERMISSION_IDS[:],                       # 超级管理员：全部权限
+    'engineer': ['ticket.view', 'ticket.handle'],        # 工程师：查看和处理工单
+}
+
 app = Flask(__name__)
 
 
@@ -123,6 +142,25 @@ CREATE TABLE IF NOT EXISTS ticket_helpers(
   engineer_id INTEGER NOT NULL,     -- 协作工程师（主责存 tickets.engineer_id）
   UNIQUE(tid, engineer_id)
 );
+-- 角色表：角色名对应 users.role；perms 为权限点 JSON 数组；builtin=1 不可删除
+CREATE TABLE IF NOT EXISTS roles(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT UNIQUE NOT NULL,        -- 角色标识（如 admin / engineer / 自定义）
+  label TEXT DEFAULT '',            -- 显示名
+  perms TEXT DEFAULT '[]',          -- 权限点 JSON 数组
+  builtin INTEGER NOT NULL DEFAULT 0 -- 1=内置角色，不可删除/不可清空权限
+);
+-- U 盘管控指令队列：管理端下发，报修端轮询领取并回报结果
+CREATE TABLE IF NOT EXISTS usb_commands(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  mac TEXT NOT NULL,                -- 目标终端 MAC
+  action TEXT NOT NULL,             -- disable / enable
+  status TEXT NOT NULL DEFAULT 'pending',  -- pending / sent / done / failed
+  operator TEXT DEFAULT '',         -- 下发管理员账号
+  created_at TEXT DEFAULT '',
+  result_at TEXT DEFAULT '',
+  result_msg TEXT DEFAULT ''
+);
 """
 
 
@@ -163,6 +201,24 @@ def init_db():
         conn.execute(
             "INSERT INTO users(username, password_hash, name, role) VALUES(?,?,?,?)",
             ('admin', generate_password_hash(DEFAULT_RESET_PWD), '管理员', 'admin'))
+    # 内置角色种子（幂等）：admin=全部权限且 builtin，engineer=基础权限且 builtin
+    for name, perms in BUILTIN_ROLES.items():
+        row = conn.execute("SELECT id, builtin FROM roles WHERE name=?", (name,)).fetchone()
+        if not row:
+            conn.execute("INSERT INTO roles(name, label, perms, builtin) VALUES(?,?,?,1)",
+                         (name, '超级管理员' if name == 'admin' else '工程师',
+                          json.dumps(perms, ensure_ascii=False)))
+        elif row['builtin'] and name == 'admin':
+            # 内置超管角色永远保持全部权限，防止被改空后无人可用
+            conn.execute("UPDATE roles SET perms=? WHERE name='admin'",
+                         (json.dumps(PERMISSION_IDS, ensure_ascii=False),))
+    # 迁移：已有用户的 role 若不在 roles 表中，则补一个同名自定义角色
+    for r in conn.execute("SELECT DISTINCT role FROM users").fetchall():
+        nm = r['role']
+        if nm and not conn.execute("SELECT 1 FROM roles WHERE name=?", (nm,)).fetchone():
+            conn.execute("INSERT INTO roles(name, label, perms, builtin) VALUES(?,?,?,0)",
+                         (nm, nm, json.dumps(BUILTIN_ROLES.get('engineer', []),
+                                             ensure_ascii=False)))
     # 故障类型不再预置：由「工程师管理」里各工程师的支持范围自动同步生成
     conn.commit()
     conn.close()
@@ -322,6 +378,16 @@ def login_required(fn):
             if request.path.startswith('/api/'):
                 return jsonify(ok=False, msg='未登录或会话已失效'), 401
             return redirect(url_for('web_login', next=request.path))
+        # 账号被停用后，已建立的会话也应立即失效
+        r = q1('SELECT active, role FROM users WHERE id=?', (session['uid'],))
+        if not r or not r['active']:
+            session.clear()
+            if request.path.startswith('/api/'):
+                return jsonify(ok=False, msg='账号已被停用，请重新登录'), 401
+            return redirect(url_for('web_login', next=request.path))
+        # 角色被改后同步会话内的角色，避免越权
+        if r['role'] != session.get('role'):
+            session['role'] = r['role']
         return fn(*a, **kw)
     return wrapper
 
@@ -332,6 +398,46 @@ def admin_required(fn):
     def wrapper(*a, **kw):
         if session.get('role') != 'admin':
             return jsonify(ok=False, msg='只有管理员才能执行此操作'), 403
+        return fn(*a, **kw)
+    return wrapper
+
+
+def role_perms(role_name):
+    """取某角色的权限点集合。admin 内置角色始终返回全部权限。"""
+    if role_name == 'admin':
+        return set(PERMISSION_IDS)
+    r = q1('SELECT perms FROM roles WHERE name=?', (role_name,))
+    return set(jload(r['perms'], []) if r else [])
+
+
+def has_perm(perm):
+    """当前登录用户是否拥有某权限点（未登录返回 False）。"""
+    role = session.get('role')
+    if not role:
+        return False
+    return perm in role_perms(role)
+
+
+def perm_required(perm):
+    """按权限点鉴权：角色 perms 含该点才放行。"""
+    def deco(fn):
+        @wraps(fn)
+        @login_required
+        def wrapper(*a, **kw):
+            if not has_perm(perm):
+                return jsonify(ok=False, msg='当前角色没有此操作权限：%s' % perm), 403
+            return fn(*a, **kw)
+        return wrapper
+    return deco
+
+
+def super_admin_required(fn):
+    """U 盘管控专用：必须角色为 admin 且账号名恰为 admin。"""
+    @wraps(fn)
+    @login_required
+    def wrapper(*a, **kw):
+        if session.get('role') != 'admin' or session.get('username') != 'admin':
+            return jsonify(ok=False, msg='仅 admin 账号的管理员可执行 U 盘管控'), 403
         return fn(*a, **kw)
     return wrapper
 
@@ -418,6 +524,7 @@ def api_login():
         return jsonify(ok=False, msg='账号或密码错误'), 401
     session['uid'] = r['id']
     session['role'] = r['role']
+    session['username'] = r['username']
     session['name'] = r['name'] or r['username']
     return jsonify(ok=True, role='管理员' if r['role'] == 'admin' else '工程师',
                    name=r['name'] or r['username'])
@@ -793,6 +900,293 @@ def api_engineer_delete(eid):
     return jsonify(ok=True, msg='工程师「%s」已删除' % (r['name'] or r['username']))
 
 
+# =================================================================
+# 二·补、账号管理 / 角色管理 / U 盘管控（新增）
+# =================================================================
+def role_options():
+    """角色下拉：[{name, label, builtin}, ...]"""
+    return [{'name': r['name'], 'label': r['label'] or r['name'],
+             'builtin': r['builtin']}
+            for r in qall('SELECT name, label, builtin FROM roles ORDER BY '
+                          'CASE WHEN name="admin" THEN 0 WHEN name="engineer" THEN 1 '
+                          'ELSE 2 END, id')]
+
+
+def account_row(r):
+    return {'id': r['id'], 'username': r['username'], 'name': r['name'],
+            'mobile': r['mobile'], 'ext': r['ext'], 'role': r['role'],
+            'active': r['active'], 'tags': jload(r['tags'], [])}
+
+
+# ---------------- 账号管理 API（需 account.manage 权限）----------------
+@app.route('/api/accounts')
+@perm_required('account.manage')
+def api_accounts():
+    return jsonify(ok=True, accounts=[account_row(r) for r in
+                              qall('SELECT * FROM users ORDER BY id')],
+                   roles=role_options(), permissions=PERMISSIONS)
+
+
+@app.route('/api/accounts', methods=['POST'])
+@perm_required('account.manage')
+def api_account_add():
+    f = request.form if request.form else (request.json or {})
+    username = (f.get('username') or '').strip()
+    name = (f.get('name') or '').strip()
+    role = (f.get('role') or 'engineer').strip()
+    pwd = f.get('password') or DEFAULT_RESET_PWD
+    if not username or not name:
+        return jsonify(ok=False, msg='账号和姓名不能为空')
+    if not q1('SELECT 1 FROM roles WHERE name=?', (role,)):
+        return jsonify(ok=False, msg='角色不存在：%s' % role)
+    if q1('SELECT 1 FROM users WHERE username=?', (username,)):
+        return jsonify(ok=False, msg='账号已存在：%s' % username)
+    tags = f.get('tags')
+    if isinstance(tags, str):
+        tags = [t.strip() for t in re.split(r'[,，]', tags) if t.strip()]
+    active = 0 if str(f.get('active', '1')) in ('0', 'False', 'false') else 1
+    try:
+        q('INSERT INTO users(username,password_hash,name,mobile,ext,tags,role,active)'
+          ' VALUES(?,?,?,?,?,?,?,?)',
+          (username, generate_password_hash(pwd), name, f.get('mobile') or '',
+           f.get('ext') or '', jdump(tags or []), role, active))
+        db().commit()
+    except Exception as e:
+        return jsonify(ok=False, msg='添加失败：%s' % e)
+    return jsonify(ok=True, msg='账号「%s」已添加（角色 %s，初始密码 %s）'
+                   % (name, role, pwd))
+
+
+@app.route('/api/accounts/<int:uid>', methods=['POST'])
+@perm_required('account.manage')
+def api_account_save(uid):
+    f = request.form if request.form else (request.json or {})
+    r = q1('SELECT * FROM users WHERE id=?', (uid,))
+    if not r:
+        return jsonify(ok=False, msg='账号不存在')
+    # 保护内置超管账号 admin：不可改角色、不可停用
+    if r['username'] == 'admin':
+        if f.get('role') and f.get('role') != 'admin':
+            return jsonify(ok=False, msg='内置超管 admin 不可更改角色')
+        if 'active' in f and str(f.get('active')) in ('0', 'False', 'false'):
+            return jsonify(ok=False, msg='内置超管 admin 不可停用')
+    role = (f.get('role') or r['role']).strip()
+    if not q1('SELECT 1 FROM roles WHERE name=?', (role,)):
+        return jsonify(ok=False, msg='角色不存在：%s' % role)
+    tags = f.get('tags')
+    if isinstance(tags, str):
+        tags = [t.strip() for t in re.split(r'[,，]', tags) if t.strip()]
+    sets = ['name=?', 'mobile=?', 'ext=?', 'tags=?', 'role=?']
+    args = [(f.get('name') or r['name']).strip(), f.get('mobile') or r['mobile'],
+            f.get('ext') or r['ext'],
+            jdump(tags if tags is not None else jload(r['tags'], [])), role]
+    if 'active' in f:
+        sets.append('active=?')
+        args.append(0 if str(f.get('active')) in ('0', 'False', 'false') else 1)
+    args.append(uid)
+    q('UPDATE users SET %s WHERE id=?' % ','.join(sets), args)
+    db().commit()
+    return jsonify(ok=True, msg='账号资料已保存')
+
+
+@app.route('/api/accounts/<int:uid>/reset_password', methods=['POST'])
+@perm_required('account.manage')
+def api_account_reset_pwd(uid):
+    r = q1('SELECT * FROM users WHERE id=?', (uid,))
+    if not r:
+        return jsonify(ok=False, msg='账号不存在')
+    f = request.form if request.form else (request.json or {})
+    pwd = f.get('password') or DEFAULT_RESET_PWD
+    if len(pwd) < 6:
+        return jsonify(ok=False, msg='密码至少 6 位')
+    q('UPDATE users SET password_hash=? WHERE id=?', (generate_password_hash(pwd), uid))
+    db().commit()
+    return jsonify(ok=True, msg='账号「%s」的密码已重置' % (r['name'] or r['username']))
+
+
+@app.route('/api/accounts/<int:uid>', methods=['DELETE'])
+@perm_required('account.manage')
+def api_account_delete(uid):
+    r = q1('SELECT * FROM users WHERE id=?', (uid,))
+    if not r:
+        return jsonify(ok=False, msg='账号不存在')
+    if r['username'] == 'admin' or uid == session.get('uid'):
+        return jsonify(ok=False, msg='不能删除内置超管或当前登录账号')
+    cnt = q1('SELECT COUNT(*) AS c FROM tickets WHERE engineer_id=?', (uid,))['c']
+    if cnt:
+        return jsonify(ok=False, msg='该账号名下有 %d 张工单，不能删除' % cnt)
+    q('DELETE FROM users WHERE id=?', (uid,))
+    db().commit()
+    return jsonify(ok=True, msg='账号「%s」已删除' % (r['name'] or r['username']))
+
+
+# ---------------- 角色管理 API（需 role.manage 权限）----------------
+@app.route('/api/roles')
+@perm_required('role.manage')
+def api_roles():
+    roles = []
+    for r in qall('SELECT * FROM roles ORDER BY builtin DESC, id'):
+        roles.append({'id': r['id'], 'name': r['name'], 'label': r['label'],
+                      'perms': jload(r['perms'], []), 'builtin': r['builtin'],
+                      'user_count': q1('SELECT COUNT(*) AS c FROM users WHERE role=?',
+                                       (r['name'],))['c']})
+    return jsonify(ok=True, roles=roles,
+                   permissions=[{'id': p, 'label': lab} for p, lab in PERMISSIONS])
+
+
+@app.route('/api/roles', methods=['POST'])
+@perm_required('role.manage')
+def api_role_add():
+    f = request.form if request.form else (request.json or {})
+    name = (f.get('name') or '').strip()
+    label = (f.get('label') or '').strip()
+    perms = f.get('perms') or []
+    if isinstance(perms, str):
+        perms = [p.strip() for p in re.split(r'[,，]', perms) if p.strip()]
+    if not name or not label:
+        return jsonify(ok=False, msg='角色标识和显示名不能为空')
+    if not re.match(r'^[A-Za-z_][A-Za-z0-9_]*$', name):
+        return jsonify(ok=False, msg='角色标识只能用字母、数字、下划线，且以字母开头')
+    if q1('SELECT 1 FROM roles WHERE name=?', (name,)):
+        return jsonify(ok=False, msg='角色标识已存在：%s' % name)
+    unknown = [p for p in perms if p not in PERMISSION_IDS]
+    if unknown:
+        return jsonify(ok=False, msg='未知权限点：%s' % '、'.join(unknown))
+    q('INSERT INTO roles(name,label,perms,builtin) VALUES(?,?,?,0)',
+      (name, label, jdump(perms)))
+    db().commit()
+    return jsonify(ok=True, msg='角色「%s」已添加' % label)
+
+
+@app.route('/api/roles/<int:rid>', methods=['POST'])
+@perm_required('role.manage')
+def api_role_save(rid):
+    f = request.form if request.form else (request.json or {})
+    r = q1('SELECT * FROM roles WHERE id=?', (rid,))
+    if not r:
+        return jsonify(ok=False, msg='角色不存在')
+    label = (f.get('label') or r['label']).strip()
+    perms = f.get('perms')
+    if isinstance(perms, str):
+        perms = [p.strip() for p in re.split(r'[,，]', perms) if p.strip()]
+    if perms is None:
+        perms = jload(r['perms'], [])
+    unknown = [p for p in perms if p not in PERMISSION_IDS]
+    if unknown:
+        return jsonify(ok=False, msg='未知权限点：%s' % '、'.join(unknown))
+    # 内置 admin 角色不允许清空权限（保底）
+    if r['name'] == 'admin' and not perms:
+        return jsonify(ok=False, msg='内置超管角色必须保留全部权限')
+    if r['name'] == 'admin':
+        perms = PERMISSION_IDS[:]
+    q('UPDATE roles SET label=?, perms=? WHERE id=?', (label, jdump(perms), rid))
+    db().commit()
+    return jsonify(ok=True, msg='角色「%s」已保存' % label)
+
+
+@app.route('/api/roles/<int:rid>', methods=['DELETE'])
+@perm_required('role.manage')
+def api_role_delete(rid):
+    r = q1('SELECT * FROM roles WHERE id=?', (rid,))
+    if not r:
+        return jsonify(ok=False, msg='角色不存在')
+    if r['builtin']:
+        return jsonify(ok=False, msg='内置角色不可删除')
+    cnt = q1('SELECT COUNT(*) AS c FROM users WHERE role=?', (r['name'],))['c']
+    if cnt:
+        return jsonify(ok=False, msg='仍有 %d 个账号使用该角色，请先转移后再删除' % cnt)
+    q('DELETE FROM roles WHERE id=?', (rid,))
+    db().commit()
+    return jsonify(ok=True, msg='角色「%s」已删除' % (r['label'] or r['name']))
+
+
+# ---------------- U 盘管控 API（仅 admin 账号的管理员）----------------
+@app.route('/api/usb/terminals')
+@super_admin_required
+def api_usb_terminals():
+    cutoff = (datetime.now() - timedelta(minutes=ONLINE_MINUTES)).strftime(TIME_FMT)
+    rows = qall('SELECT mac, ip, sysrel, contact, cell, last_seen FROM machines '
+                'ORDER BY last_seen DESC')
+    items = []
+    for r in rows:
+        last_cmd = q1('SELECT action, status, created_at, result_msg FROM usb_commands '
+                      'WHERE mac=? ORDER BY id DESC LIMIT 1', (r['mac'],))
+        items.append({'mac': r['mac'], 'ip': r['ip'], 'sysrel': r['sysrel'],
+                      'contact': r['contact'], 'cell': r['cell'],
+                      'last_seen': r['last_seen'],
+                      'online': r['last_seen'] >= cutoff,
+                      'usb': ({'action': last_cmd['action'], 'status': last_cmd['status'],
+                               'created_at': last_cmd['created_at'],
+                               'result_msg': last_cmd['result_msg']}
+                              if last_cmd else None)})
+    return jsonify(ok=True, terminals=items)
+
+
+@app.route('/api/usb/command', methods=['POST'])
+@super_admin_required
+def api_usb_command():
+    f = request.form if request.form else (request.json or {})
+    mac = parse_mac(f.get('mac'))
+    action = (f.get('action') or '').strip()
+    if not mac:
+        return jsonify(ok=False, msg='缺少目标终端 MAC')
+    if action not in ('disable', 'enable'):
+        return jsonify(ok=False, msg='指令只能是 disable 或 enable')
+    q('INSERT INTO usb_commands(mac, action, status, operator, created_at) '
+      'VALUES(?,?,?,?,?)', (mac, action, 'pending', session.get('username', ''), now_str()))
+    db().commit()
+    return jsonify(ok=True, msg='已下发「%s」指令到终端 %s（轮询后生效）'
+                   % ('禁用 U 盘' if action == 'disable' else '恢复 U 盘', mac))
+
+
+@app.route('/api/usb/log')
+@super_admin_required
+def api_usb_log():
+    n = min(int(_form_val('limit', 50) or 50), 200)
+    rows = qall('SELECT * FROM usb_commands ORDER BY id DESC LIMIT %d' % n)
+    return jsonify(ok=True, log=[dict(r) for r in rows])
+
+
+@app.route('/api/usb/pending/<mac>')
+def api_usb_pending(mac):
+    """报修端轮询领取待执行指令（凭 MAC，无需登录）。领取即标记 sent 防重复；
+    sent 超过 5 分钟未回报视为终端当时不在线，重新下发。"""
+    mac = parse_mac(mac)
+    if not mac:
+        return jsonify(cmd=None)
+    cutoff = (datetime.now() - timedelta(minutes=5)).strftime(TIME_FMT)
+    r = q1("SELECT * FROM usb_commands WHERE mac=? AND "
+           "(status='pending' OR (status='sent' AND created_at<=?)) "
+           'ORDER BY id LIMIT 1', (mac, cutoff))
+    if not r:
+        return jsonify(cmd=None)
+    q("UPDATE usb_commands SET status='sent' WHERE id=?", (r['id'],))
+    db().commit()
+    return jsonify(cmd={'id': r['id'], 'action': r['action']})
+
+
+@app.route('/api/usb/result', methods=['POST'])
+def api_usb_result():
+    """报修端回报执行结果（凭 cmd_id + mac 校验，无需登录）。"""
+    f = request.form if request.form else (request.json or {})
+    try:
+        cid = int(f.get('id'))
+    except (TypeError, ValueError):
+        return jsonify(ok=False, msg='缺少指令编号')
+    r = q1('SELECT * FROM usb_commands WHERE id=?', (cid,))
+    if not r:
+        return jsonify(ok=False, msg='指令不存在')
+    mac = parse_mac(f.get('mac'))
+    if mac and mac != r['mac']:
+        return jsonify(ok=False, msg='MAC 不匹配')
+    ok = str(f.get('ok', '1')) in ('1', 'True', 'true')
+    status = 'done' if ok else 'failed'
+    q('UPDATE usb_commands SET status=?, result_at=?, result_msg=? WHERE id=?',
+      (status, now_str(), str(f.get('msg') or '')[:300], cid))
+    db().commit()
+    return jsonify(ok=True)
+
+
 # ---------------- 支持范围管理 ----------------
 # =================================================================
 # 三、网页管理后台
@@ -849,6 +1243,9 @@ NAV = """
   <a href="/archive" data-page="archive">归档查询</a>
   <a href="/engineers" data-page="engineers">工程师管理</a>
   <a href="/terminals" data-page="terminals">终端列表</a>
+  {% if can_account %}<a href="/accounts" data-page="accounts">账号管理</a>{% endif %}
+  {% if can_role %}<a href="/roles" data-page="roles">角色管理</a>{% endif %}
+  {% if can_usb %}<a href="/usb" data-page="usb">U 盘管控</a>{% endif %}
   {% endif %}
   <span class="right">{{ name }}（{{ role_label }}）
     <a href="#" onclick="changePwd();return false;">改密码</a>
@@ -884,8 +1281,11 @@ async function doChangePwd(){var o=document.getElementById('pwOld').value,
 def page(body, active, title):
     u = current_user()
     role_label = '管理员' if session.get('role') == 'admin' else '工程师'
-    nav = render_template_string(NAV, role=session.get('role'), name=session.get('name'),
-                                 role_label=role_label)
+    nav = render_template_string(
+        NAV, role=session.get('role'), name=session.get('name'), role_label=role_label,
+        username=session.get('username', ''),
+        can_account=has_perm('account.manage'), can_role=has_perm('role.manage'),
+        can_usb=(session.get('role') == 'admin' and session.get('username') == 'admin'))
     html = ('<!doctype html><html lang="zh"><head><meta charset="utf-8">'
             '<title>%s - 工单报修系统</title><style>%s</style></head><body>%s'
             '<div class="wrap">%s</div></body></html>') % (title, PAGE_CSS, nav, body)
@@ -901,6 +1301,7 @@ def web_login():
         if r and check_password_hash(r['password_hash'], request.form.get('password') or ''):
             session['uid'] = r['id']
             session['role'] = r['role']
+            session['username'] = r['username']
             session['name'] = r['name'] or r['username']
             dest = request.args.get('next') or '/'
             if not dest.startswith('/'):
@@ -1353,6 +1754,216 @@ document.querySelectorAll('nav a').forEach(function(a){
     body = render_template_string(body_tpl, rows=items, kw=kw,
                                   online_min=ONLINE_MINUTES)
     return page(body, 'terminals', '终端列表')
+
+
+# =================================================================
+# 三·补、账号管理 / 角色管理 / U 盘管控 网页
+# =================================================================
+# ---------------- 账号管理页面 ----------------
+@app.route('/accounts')
+@perm_required('account.manage')
+def web_accounts():
+    accounts = [account_row(r) for r in qall('SELECT * FROM users ORDER BY id')]
+    roles = role_options()
+    perms = [{'id': p, 'label': lab} for p, lab in PERMISSIONS]
+    body_tpl = """
+<div class="card"><h3>新增账号</h3>
+<form class="filters" onsubmit="return doAdd(this)">
+ <input name="username" placeholder="账号（登录名）" required>
+ <input name="name" placeholder="姓名" required>
+ <input name="mobile" placeholder="手机">
+ <input name="ext" placeholder="分机">
+ <input name="tags" placeholder="支持范围（逗号分隔）" style="width:200px">
+ <select name="role">{% for r in roles %}<option value="{{ r['name'] }}">{{ r['label'] }}</option>{% endfor %}</select>
+ <input name="password" placeholder="密码（留空=111111）" style="width:150px">
+ <button class="btn">添加</button>
+</form></div>
+<div class="card"><h3>账号列表（{{ accounts|length }}）</h3>
+<table><tr><th>账号</th><th>姓名</th><th>角色</th><th>手机</th><th>分机</th><th>状态</th><th>操作</th></tr>
+{% for a in accounts %}
+<tr>
+ <td>{{ a['username'] }}</td><td>{{ a['name'] }}</td>
+ <td>{{ a['role'] }}</td><td>{{ a['mobile'] }}</td><td>{{ a['ext'] }}</td>
+ <td>{% if a['active'] %}<span class="ok">启用</span>{% else %}<span class="err">停用</span>{% endif %}</td>
+ <td>
+  <button class="btn sm" onclick='edit({{ a|tojson }})'>编辑</button>
+  <button class="btn sm gray" onclick="resetPwd({{ a['id'] }},'{{ a['name'] }}')">重置密码</button>
+  <button class="btn sm red" onclick="doDel({{ a['id'] }},'{{ a['name'] }}')">删除</button>
+ </td>
+</tr>
+{% endfor %}
+</table></div>
+<dialog id="dlg"><div id="dlgBody"></div></dialog>
+<script>
+function esc(s){return (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+async function api(url,opt){opt=opt||{};opt.headers={'X-Requested-With':'fetch'};
+ if(opt.json){opt.method=opt.method||'POST';opt.headers['Content-Type']='application/json';
+  opt.body=JSON.stringify(opt.json);delete opt.json;}
+ const r=await fetch(url,opt);const d=await r.json().catch(function(){return{ok:false,msg:'响应异常'}});
+ toast(d.msg||'',!d.ok);return d;}
+function toast(m,bad){var t=document.getElementById('toast');t.textContent=m;t.style.display='block';
+ t.style.background=bad?'#a94442':'#243b53';setTimeout(function(){t.style.display='none'},2500);}
+async function doAdd(fm){
+ var d=await api('/api/accounts',{json:{username:fm.username.value,name:fm.name.value,
+  mobile:fm.mobile.value,ext:fm.ext.value,tags:fm.tags.value,role:fm.role.value,
+  password:fm.password.value}});if(d.ok)location.reload();return false;}
+function edit(a){var roles={{ roles|tojson }};
+ var opt=roles.map(function(r){return '<option value="'+esc(r.name)+'"'+
+   (r.name===a.role?' selected':'')+'>'+esc(r.label)+'</option>';}).join('');
+ var h='<div class="card"><h3>编辑账号 · '+esc(a.username)+'</h3>'
+  +'<p>姓名 <input id="aName" value="'+esc(a.name)+'">　手机 <input id="aMobile" value="'+esc(a.mobile)+'">'
+  +'　分机 <input id="aExt" value="'+esc(a.ext)+'"></p>'
+  +'<p>角色 <select id="aRole">'+opt+'</select>　支持范围 <input id="aTags" value="'+esc((a.tags||[]).join(','))+'" style="width:240px"></p>'
+  +'<p>状态 <select id="aActive"><option value="1"'+(a.active?' selected':'')+'>启用</option>'
+  +'<option value="0"'+(a.active?'':' selected')+'>停用</option></select></p>'
+  +'<p><button class="btn" onclick="doSave('+a.id+')">保存</button> '
+  +'<button class="btn gray" onclick="document.getElementById(\\'dlg\\').close()">取消</button></p></div>';
+ document.getElementById('dlgBody').innerHTML=h;document.getElementById('dlg').showModal();}
+async function doSave(id){var d=await api('/api/accounts/'+id,{json:{
+  name:document.getElementById('aName').value,mobile:document.getElementById('aMobile').value,
+  ext:document.getElementById('aExt').value,role:document.getElementById('aRole').value,
+  tags:document.getElementById('aTags').value,active:document.getElementById('aActive').value}});
+ if(d.ok)location.reload();}
+function resetPwd(id,name){var p=prompt('为「'+esc(name)+'」设置新密码（至少6位，留空=111111）：','');
+ if(p===null)return;api('/api/accounts/'+id+'/reset_password',{json:{password:p}});}
+async function doDel(id,name){if(!confirm('确定删除账号「'+name+'」吗？'))return;
+ var d=await api('/api/accounts/'+id,{method:'DELETE'});if(d.ok)location.reload();}
+document.querySelectorAll('nav a').forEach(function(a){if(a.dataset.page==='accounts')a.className='on';});
+</script>
+"""
+    body = render_template_string(body_tpl, accounts=accounts, roles=roles, perms=perms)
+    return page(body, 'accounts', '账号管理')
+
+
+# ---------------- 角色管理页面 ----------------
+@app.route('/roles')
+@perm_required('role.manage')
+def web_roles():
+    roles = []
+    for r in qall('SELECT * FROM roles ORDER BY builtin DESC, id'):
+        roles.append({'id': r['id'], 'name': r['name'], 'label': r['label'],
+                      'perms': jload(r['perms'], []), 'builtin': r['builtin'],
+                      'user_count': q1('SELECT COUNT(*) AS c FROM users WHERE role=?',
+                                       (r['name'],))['c']})
+    perms = [{'id': p, 'label': lab} for p, lab in PERMISSIONS]
+    body_tpl = """
+<div class="card"><h3>新增角色</h3>
+<form class="filters" onsubmit="return doAdd(this)">
+ <input name="name" placeholder="角色标识（英文，如 manager）" required>
+ <input name="label" placeholder="显示名（如 主管）" required>
+ <button class="btn">添加（权限添加后勾选）</button>
+</form>
+<div class="muted" style="margin-top:4px">权限点：{% for p in perms %}{{ p['id'] }}{% if not loop.last %}、{% endif %}{% endfor %}</div>
+</div>
+<div class="card"><h3>角色列表（{{ roles|length }}）</h3>
+<table><tr><th>显示名</th><th>标识</th><th>账号数</th><th>权限点</th><th>类型</th><th>操作</th></tr>
+{% for r in roles %}
+<tr>
+ <td>{{ r['label'] }}</td><td class="muted">{{ r['name'] }}</td><td>{{ r['user_count'] }}</td>
+ <td>{{ r['perms']|join('，') or '（无）' }}</td>
+ <td>{% if r['builtin'] %}<span class="badge b-arc">内置</span>{% else %}自定义{% endif %}</td>
+ <td>
+  <button class="btn sm" onclick='edit({{ r|tojson }})'>编辑权限</button>
+  {% if not r['builtin'] %}<button class="btn sm red" onclick="doDel({{ r['id'] }},'{{ r['label'] }}')">删除</button>{% endif %}
+ </td>
+</tr>
+{% endfor %}
+</table></div>
+<dialog id="dlg"><div id="dlgBody"></div></dialog>
+<script>
+function esc(s){return (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+async function api(url,opt){opt=opt||{};opt.headers={'X-Requested-With':'fetch'};
+ if(opt.json){opt.method=opt.method||'POST';opt.headers['Content-Type']='application/json';
+  opt.body=JSON.stringify(opt.json);delete opt.json;}
+ const r=await fetch(url,opt);const d=await r.json().catch(function(){return{ok:false,msg:'响应异常'}});
+ toast(d.msg||'',!d.ok);return d;}
+function toast(m,bad){var t=document.getElementById('toast');t.textContent=m;t.style.display='block';
+ t.style.background=bad?'#a94442':'#243b53';setTimeout(function(){t.style.display='none'},2600);}
+async function doAdd(fm){var d=await api('/api/roles',{json:{name:fm.name.value,label:fm.label.value}});
+ if(d.ok)location.reload();return false;}
+function edit(r){var perms={{ perms|tojson }};
+ var cur=r.perms||[];
+ var boxes=perms.map(function(p){return '<label style="display:inline-block;width:46%;margin:3px 0">'
+  +'<input type="checkbox" class="rp" value="'+p.id+'"'+(cur.indexOf(p.id)>=0?' checked':'')+'> '
+  +esc(p.label)+' <span class="muted">('+p.id+')</span></label>';}).join('');
+ var h='<div class="card"><h3>编辑角色 · '+esc(r.label)+'</h3>'
+  +'<p>显示名 <input id="rLabel" value="'+esc(r.label)+'"></p>'
+  +'<p><b>权限点</b>（勾选即授予该角色相应操作）</p>'+boxes
+  +'<p style="margin-top:12px"><button class="btn" onclick="doSave('+r.id+')">保存</button> '
+  +'<button class="btn gray" onclick="document.getElementById(\\'dlg\\').close()">取消</button></p></div>';
+ document.getElementById('dlgBody').innerHTML=h;document.getElementById('dlg').showModal();}
+async function doSave(id){var ps=[];document.querySelectorAll('.rp:checked').forEach(function(c){ps.push(c.value);});
+ var d=await api('/api/roles/'+id,{json:{label:document.getElementById('rLabel').value,perms:ps}});
+ if(d.ok)location.reload();}
+async function doDel(id,label){if(!confirm('确定删除角色「'+label+'」吗？'))return;
+ var d=await api('/api/roles/'+id,{method:'DELETE'});if(d.ok)location.reload();}
+document.querySelectorAll('nav a').forEach(function(a){if(a.dataset.page==='roles')a.className='on';});
+</script>
+"""
+    body = render_template_string(body_tpl, roles=roles, perms=perms)
+    return page(body, 'roles', '角色管理')
+
+
+# ---------------- U 盘管控页面（仅 admin 账号）----------------
+@app.route('/usb')
+@super_admin_required
+def web_usb():
+    body_tpl = """
+<div class="card"><h3>在线终端 · U 盘管控</h3>
+<div class="muted" style="margin-bottom:8px">仅显示最近 {{ online_min }} 分钟内有请求的终端；指令由报修端轮询领取，约 5~30 秒生效。</div>
+<table><tr><th>在线</th><th>MAC</th><th>IP</th><th>系统</th><th>联系人</th><th>U盘状态</th><th>操作</th></tr>
+{% for t in terminals %}
+<tr>
+ <td>{% if t['online'] %}<span class="ok">●</span>{% else %}<span class="muted">○</span>{% endif %}</td>
+ <td class="muted">{{ t['mac'] }}</td><td>{{ t['ip'] }}</td><td>{{ t['sysrel'] }}</td>
+ <td>{{ t['contact'] }} {{ t['cell'] }}</td>
+ <td>{% if t['usb'] %}{{ '禁用' if t['usb']['action']=='disable' else '恢复' }} / {{ t['usb']['status'] }}{% else %}—{% endif %}</td>
+ <td>
+  <button class="btn sm red" onclick="send('{{ t['mac'] }}','disable')">禁用 U 盘</button>
+  <button class="btn sm green" onclick="send('{{ t['mac'] }}','enable')">恢复 U 盘</button>
+ </td>
+</tr>
+{% endfor %}
+{% if not terminals %}<tr><td colspan="7" class="muted">暂无终端记录</td></tr>{% endif %}
+</table></div>
+<div class="card"><h3>指令记录</h3>
+<table><tr><th>时间</th><th>MAC</th><th>指令</th><th>状态</th><th>操作人</th><th>结果</th></tr>
+{% for l in log %}
+<tr><td class="muted">{{ l['created_at'] }}</td><td class="muted">{{ l['mac'] }}</td>
+ <td>{{ '禁用' if l['action']=='disable' else '恢复' }}</td>
+ <td>{{ l['status'] }}</td><td>{{ l['operator'] }}</td><td>{{ l['result_msg'] or '-' }}</td></tr>
+{% endfor %}
+{% if not log %}<tr><td colspan="6" class="muted">暂无指令记录</td></tr>{% endif %}
+</table></div>
+<script>
+async function api(url,opt){opt=opt||{};opt.headers={'X-Requested-With':'fetch'};
+ if(opt.json){opt.method=opt.method||'POST';opt.headers['Content-Type']='application/json';
+  opt.body=JSON.stringify(opt.json);delete opt.json;}
+ const r=await fetch(url,opt);return r.json().catch(function(){return{ok:false,msg:'响应异常'}});}
+function toast(m){var t=document.getElementById('toast');t.textContent=m;t.style.display='block';
+ setTimeout(function(){t.style.display='none'},2600);}
+async function send(mac,action){var label=action==='disable'?'禁用':'恢复';
+ if(!confirm('确定向终端 '+mac+' 下发「'+label+' U 盘」指令吗？'))return;
+ var d=await api('/api/usb/command',{json:{mac:mac,action:action}});
+ toast(d.msg||'');if(d.ok)setTimeout(function(){location.reload();},800);}
+document.querySelectorAll('nav a').forEach(function(a){if(a.dataset.page==='usb')a.className='on';});
+</script>
+"""
+    cutoff = (datetime.now() - timedelta(minutes=ONLINE_MINUTES)).strftime(TIME_FMT)
+    terminals = []
+    for r in qall('SELECT mac, ip, sysrel, contact, cell, last_seen FROM machines '
+                  'ORDER BY last_seen DESC'):
+        last = q1('SELECT action, status FROM usb_commands WHERE mac=? ORDER BY id DESC LIMIT 1',
+                  (r['mac'],))
+        terminals.append({'mac': r['mac'], 'ip': r['ip'], 'sysrel': r['sysrel'],
+                          'contact': r['contact'], 'cell': r['cell'],
+                          'online': r['last_seen'] >= cutoff,
+                          'usb': {'action': last['action'], 'status': last['status']}
+                          if last else None})
+    log = [dict(r) for r in qall('SELECT * FROM usb_commands ORDER BY id DESC LIMIT 30')]
+    body = render_template_string(body_tpl, terminals=terminals, log=log,
+                                  online_min=ONLINE_MINUTES)
+    return page(body, 'usb', 'U 盘管控')
 
 
 # =================================================================
