@@ -1032,11 +1032,15 @@ class _AccountForm(tk.Toplevel):
 
 class _RoleForm(tk.Toplevel):
     """角色新增/编辑：显示名 + 权限点勾选。"""
-    def __init__(self, master, perms, title, role=None, on_submit=None):
+    def __init__(self, master, perms, title, role=None, on_submit=None, hide_usb=False):
         super().__init__(master)
         self.title(title)
         self.on_submit = on_submit
-        self.perms = _norm_perms(perms)
+        all_perms = _norm_perms(perms)
+        # 非 admin 账号不显示（也不能授予）U 盘管控权限点
+        self.perms = [p for p in all_perms if not (hide_usb and p['id'] == 'usb.manage')]
+        # 隐藏时保留该角色原有的 usb.manage，避免保存后被动丢失
+        self._keep_usb = bool(hide_usb and 'usb.manage' in set((role or {}).get('perms', [])))
         g = ttk.LabelFrame(self, text=title, padding=10)
         g.pack(fill=tk.BOTH, expand=True, padx=12, pady=12)
         editing = role is not None
@@ -1078,6 +1082,8 @@ class _RoleForm(tk.Toplevel):
             return
         payload = {'label': label,
                    'perms': [pid for pid, v in self.perm_vars.items() if v.get()]}
+        if self._keep_usb:
+            payload['perms'].append('usb.manage')
         if self._is_new:
             nm = self.name_var.get().strip()
             if not re.match(r'^[A-Za-z_][A-Za-z0-9_]*$', nm):
@@ -1993,8 +1999,13 @@ class App:
             top.destroy()
             self._open_roles()
 
+        # U 盘管控权限点仅 admin 账号可见；其他管理员编辑角色时隐藏
+        super_usb = bool(self._is_login_admin()
+                         and (self.login_user or '').strip() == 'admin')
+
         def do_add():
-            d = _RoleForm(top, perms or [], '新增角色', on_submit=lambda p: self._mgmt_submit(
+            d = _RoleForm(top, perms or [], '新增角色', hide_usb=not super_usb,
+                          on_submit=lambda p: self._mgmt_submit(
                 client, '/api/roles', p, reload_dialog))
             d.grab_set()
 
@@ -2010,7 +2021,8 @@ class App:
             if not r:
                 return
             d = _RoleForm(top, perms or [], '编辑角色 · %s' % r['label'],
-                          role=r, on_submit=lambda p: self._mgmt_submit(
+                          role=r, hide_usb=not super_usb,
+                          on_submit=lambda p: self._mgmt_submit(
                               client, '/api/roles/%s' % r['id'], p, reload_dialog))
             d.grab_set()
 

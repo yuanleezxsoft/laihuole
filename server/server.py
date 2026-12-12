@@ -431,12 +431,17 @@ def perm_required(perm):
     return deco
 
 
+def is_super_admin():
+    """U 盘管控的授权口径：角色为 admin 且账号名恰为 admin。"""
+    return session.get('role') == 'admin' and session.get('username') == 'admin'
+
+
 def super_admin_required(fn):
     """U 盘管控专用：必须角色为 admin 且账号名恰为 admin。"""
     @wraps(fn)
     @login_required
     def wrapper(*a, **kw):
-        if session.get('role') != 'admin' or session.get('username') != 'admin':
+        if not is_super_admin():
             return jsonify(ok=False, msg='仅 admin 账号的管理员可执行 U 盘管控'), 403
         return fn(*a, **kw)
     return wrapper
@@ -1052,6 +1057,9 @@ def api_role_add():
     unknown = [p for p in perms if p not in PERMISSION_IDS]
     if unknown:
         return jsonify(ok=False, msg='未知权限点：%s' % '、'.join(unknown))
+    # U 盘管控权限点仅 admin 账号可授予
+    if not is_super_admin():
+        perms = [p for p in perms if p != 'usb.manage']
     q('INSERT INTO roles(name,label,perms,builtin) VALUES(?,?,?,0)',
       (name, label, jdump(perms)))
     db().commit()
@@ -1074,6 +1082,12 @@ def api_role_save(rid):
     unknown = [p for p in perms if p not in PERMISSION_IDS]
     if unknown:
         return jsonify(ok=False, msg='未知权限点：%s' % '、'.join(unknown))
+    # U 盘管控权限点仅 admin 账号可授予；其他管理员保存时保持原状
+    if not is_super_admin():
+        old_perms = jload(r['perms'], [])
+        perms = [p for p in perms if p != 'usb.manage']
+        if 'usb.manage' in old_perms:
+            perms.append('usb.manage')
     # 内置 admin 角色不允许清空权限（保底）
     if r['name'] == 'admin' and not perms:
         return jsonify(ok=False, msg='内置超管角色必须保留全部权限')
@@ -1887,13 +1901,20 @@ document.querySelectorAll('nav a').forEach(function(a){if(a.dataset.page==='acco
 @app.route('/roles')
 @perm_required('role.manage')
 def web_roles():
+    super_usb = bool(is_super_admin())
     roles = []
     for r in qall('SELECT * FROM roles ORDER BY builtin DESC, id'):
+        rp = jload(r['perms'], [])
+        if not super_usb:
+            # 非 admin 账号看不到 U 盘管控权限点的存在
+            rp = [p for p in rp if p != 'usb.manage']
         roles.append({'id': r['id'], 'name': r['name'], 'label': r['label'],
-                      'perms': jload(r['perms'], []), 'builtin': r['builtin'],
+                      'perms': rp, 'builtin': r['builtin'],
                       'user_count': q1('SELECT COUNT(*) AS c FROM users WHERE role=?',
                                        (r['name'],))['c']})
-    perms = [{'id': p, 'label': lab} for p, lab in PERMISSIONS]
+    # U 盘管控权限点仅 admin 账号可见，其他管理员编辑角色时隐藏
+    perms = [{'id': p, 'label': lab} for p, lab in PERMISSIONS
+             if not (p == 'usb.manage' and not super_usb)]
     body_tpl = """
 <div class="card"><h3>新增角色</h3>
 <form class="filters" onsubmit="return doAdd(this)">
@@ -1948,7 +1969,7 @@ async function doDel(id,label){if(!confirm('确定删除角色「'+label+'」吗
 document.querySelectorAll('nav a').forEach(function(a){if(a.dataset.page==='roles')a.className='on';});
 </script>
 """
-    body = render_template_string(body_tpl, roles=roles, perms=perms)
+    body = render_template_string(body_tpl, roles=roles, perms=perms, super_usb=super_usb)
     return page(body, 'roles', '角色管理')
 
 
