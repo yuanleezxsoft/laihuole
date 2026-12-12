@@ -267,70 +267,81 @@ def _usb_reg_set(start):
   except Exception as e:
     return False, '写入注册表失败：%s' % e
 
-def _usb_acl_harden():
-  """尽力给 USBSTOR 键加"拒绝 Users 写入"ACL（仅 Windows，失败不影响功能）。"""
+def _usb_acl_clean():
+  """强力清理 USBSTOR 键上的历史 Deny ACL（旧版曾加"拒绝 Users 写入+改权限"，
+  会连同提权后的管理员一起锁死，导致无法恢复）。
+  先尝试取得所有权，再移除所有 Deny ACE 并确保管理员/SYSTEM 完全控制。
+  尽力而为：任何一步失败都不抛异常，仅返回状态供日志参考。"""
   if os.name != 'nt':
     return True, 'skip'
+  ps = r'''
+$ErrorActionPreference='SilentlyContinue'
+$sub='SYSTEM\CurrentControlSet\Services\USBSTOR'
+$p='HKLM:\'+$sub
+# 1) 尽力取得所有权（提权管理员令牌含 SeTakeOwnershipPrivilege）
+try{
+  $k=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey(
+    $sub,[Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,
+    [System.Security.AccessControl.RegistryRights]::TakeOwnership)
+  if($k){
+    $sd=$k.GetSecurityDescriptor([System.Security.AccessControl.AccessControlSections]::Owner)
+    $sd.SetOwner([System.Security.Principal.NTAccount]'Administrators')
+    $k.SetSecurityDescriptor($sd,[System.Security.AccessControl.AccessControlSections]::Owner)
+    $k.Close()
+  }
+}catch{}
+# 2) 移除所有 Deny ACE，并确保管理员/SYSTEM 完全控制
+try{
+  $acl=Get-Acl -LiteralPath $p
+  foreach($r in @($acl.Access)){
+    if($r.AccessControlType -eq 'Deny'){
+      try{ $acl.RemoveAccessRuleSpecific($r) }catch{}
+    }
+  }
+  foreach($id in @('BUILTIN\Administrators','NT AUTHORITY\SYSTEM')){
+    try{
+      $rule=New-Object System.Security.AccessControl.RegistryAccessRule($id,'FullControl','Allow')
+      $acl.SetAccessRule($rule)
+    }catch{}
+  }
+  Set-Acl -LiteralPath $p -AclObject $acl
+}catch{}
+# 3) 回报当前是否仍存在 Deny
+try{
+  $acl=Get-Acl -LiteralPath $p
+  $deny=@($acl.Access | Where-Object { $_.AccessControlType -eq 'Deny' }).Count
+  if($deny -gt 0){ 'DENY_LEFT:'+$deny; exit 1 }
+}catch{}
+'OK'
+'''
   try:
-    ps = ("$p='HKLM:\\%s'; $acl=Get-Acl $p; "
-          "$rule=New-Object System.Security.AccessControl.RegistryAccessRule("
-          "'Users','SetValue,Delete,ChangePermissions','Deny'); "
-          "$acl.AddAccessRule($rule); Set-Acl $p $acl" % USB_SERVICE_KEY)
     r = subprocess.run(['powershell', '-NoProfile', '-NonInteractive',
                         '-ExecutionPolicy', 'Bypass', '-Command', ps],
-                       capture_output=True, text=True, timeout=15)
-    if r.returncode == 0:
-      return True, '已加固注册表 ACL'
-    return False, (r.stderr or r.stdout or '')[:120]
-  except Exception as e:
-    return False, str(e)[:120]
-
-def _usb_acl_remove():
-  """移除禁用时加的"拒绝 Users 写入"ACL，恢复 U 盘前必须调用。
-  否则提权后的管理员令牌仍属 Users 组，Deny 优先会导致写 Start=3 失败。"""
-  if os.name != 'nt':
-    return True, 'skip'
-  try:
-    ps = ("$p='HKLM:\\%s'; $acl=Get-Acl $p; "
-          "$ids=@('Users','用户','Authenticated Users','经过身份验证的用户'); "
-          "foreach($id in $ids){ "
-          "  try{ $rule=New-Object System.Security.AccessControl.RegistryAccessRule("
-          "$id,'SetValue,Delete,ChangePermissions','Deny'); "
-          "$acl.RemoveAccessRule($rule)|Out-Null }catch{} }; "
-          "Set-Acl $p $acl" % USB_SERVICE_KEY)
-    r = subprocess.run(['powershell', '-NoProfile', '-NonInteractive',
-                        '-ExecutionPolicy', 'Bypass', '-Command', ps],
-                       capture_output=True, text=True, timeout=15)
-    if r.returncode == 0:
-      return True, '已移除拒绝写入 ACL'
-    return False, (r.stderr or r.stdout or '')[:120]
+                       capture_output=True, text=True, timeout=20)
+    out = (r.stdout or '').strip()
+    if r.returncode == 0 and 'OK' in out:
+      return True, '注册表 ACL 已就绪'
+    return False, (out or r.stderr or '')[:120]
   except Exception as e:
     return False, str(e)[:120]
 
 def usb_apply(action):
-  """执行 U 盘指令：action=disable(4)/enable(3)。返回 (ok, msg)。"""
+  """执行 U 盘指令：action=disable(4)/enable(3)。返回 (ok, msg)。
+  防篡改改用守护线程回写，不再加 Deny ACL（Deny 会误伤管理员令牌造成恢复死锁）。"""
   if action not in ('disable', 'enable'):
     return False, '未知指令：%s' % action
   start = 4 if action == 'disable' else 3
   with _usb_lock:
-    acl_msg = ''
-    if action == 'enable':
-      # 恢复前先移除禁用时加的拒绝写入 ACL，否则管理员令牌仍属 Users 组会被拒写
-      aok, amsg = _usb_acl_remove()
-      if not aok:
-        acl_msg = '；移除ACL失败 ' + amsg
+    # 每次执行前先清理历史遗留的 Deny ACL，确保注册表可写
+    if os.name == 'nt':
+      _usb_acl_clean()
     ok, msg = _usb_reg_set(start)
     if not ok:
       _usb_log('执行失败 %s：%s' % (action, msg))
       return False, msg
     _usb_write_target(start)
-    # 禁用时加固 ACL 防普通用户改回；恢复时已在上游移除 ACL
-    if action == 'disable':
-      aok, amsg = _usb_acl_harden()
-      if not aok:
-        acl_msg = ('；ACL ' + amsg)
-    _usb_log('执行成功 %s（Start=%d）%s' % (action, start, acl_msg))
-    return True, '已%s U 盘%s' % ('禁用' if action == 'disable' else '恢复', acl_msg)
+    _usb_log('执行成功 %s（Start=%d）' % (action, start))
+    return True, '已%s U 盘' % ('禁用' if action == 'disable' else '恢复')
 
 def usb_guard_loop(host, mac):
   """守护线程：每 10 秒核对期望状态，若被改回则重写（防篡改）。"""
@@ -347,9 +358,9 @@ def usb_guard_loop(host, mac):
           except Exception:
             cur = None
         if cur is not None and int(cur) != int(target):
-          # 期望为恢复(3)时先移除拒绝 ACL，避免管理员回写被拒
+          # 回写前清理历史 Deny ACL，避免注册表被旧版规则锁死
           if int(target) == 3 and os.name == 'nt':
-            _usb_acl_remove()
+            _usb_acl_clean()
           ok, msg = _usb_reg_set(target)
           _usb_log('守护回写：期望 %s 实际 %s → %s' % (target, cur, '成功' if ok else msg))
     except Exception as e:

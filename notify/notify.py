@@ -945,11 +945,11 @@ class _AccountForm(tk.Toplevel):
         self.vars = {}
         editing = account is not None
         fields = [
-            ('username', '账号：', 20, editing),
-            ('name', '姓名：', 20, False),
-            ('mobile', '手机：', 20, False),
-            ('ext', '分机：', 20, False),
-            ('tags', '支持范围：', 34, False),
+            ('username', '账号：', 30, editing),
+            ('name', '姓名：', 30, False),
+            ('mobile', '手机：', 30, False),
+            ('ext', '分机：', 30, False),
+            ('tags', '支持范围：', 36, False),
         ]
         row = 0
         for key, label, width, readonly in fields:
@@ -962,7 +962,7 @@ class _AccountForm(tk.Toplevel):
             v = tk.StringVar(value=raw)
             ent = ttk.Entry(g, textvariable=v, width=width,
                             state=tk.DISABLED if readonly else tk.NORMAL)
-            ent.grid(row=row, column=1, sticky=tk.W, pady=4)
+            ent.grid(row=row, column=1, columnspan=2, sticky=tk.W, pady=4)
             self.vars[key] = v
             row += 1
         # 角色下拉：显示角色名（label），提交时映射回角色标识（name）
@@ -975,20 +975,21 @@ class _AccountForm(tk.Toplevel):
         cur_name = (account or {}).get('role', names[0] if names else '')
         cur_label = labels.get(cur_name, cur_name)
         cb = ttk.Combobox(g, textvariable=self.role_var, values=display_values,
-                          state='readonly', width=24)
-        cb.grid(row=row, column=1, sticky=tk.W, pady=4)
+                          state='readonly', width=28)
+        cb.grid(row=row, column=1, columnspan=2, sticky=tk.W, pady=4)
         if cur_label in display_values:
             self.role_var.set(cur_label)
         elif display_values:
             self.role_var.set(display_values[0])
         row += 1
-        # 密码
+        # 密码：提示另起一行，避免与输入框同格重叠把输入框挤成一条横线
         ttk.Label(g, text='密码：', width=10).grid(row=row, column=0, sticky=tk.W, pady=4)
         self.pwd_var = tk.StringVar()
-        ttk.Entry(g, textvariable=self.pwd_var, width=20, show='●').grid(
-            row=row, column=1, sticky=tk.W, pady=4)
-        ttk.Label(g, text=('留空表示不改动；新增留空默认 111111'),
-                  foreground='gray').grid(row=row, column=1, sticky=tk.E)
+        ttk.Entry(g, textvariable=self.pwd_var, width=30, show='●').grid(
+            row=row, column=1, columnspan=2, sticky=tk.W, pady=4)
+        row += 1
+        ttk.Label(g, text='留空表示不改动；新增留空默认 111111',
+                  foreground='gray').grid(row=row, column=1, columnspan=2, sticky=tk.W)
         row += 1
 
         bar = ttk.Frame(self, padding=(12, 0, 12, 12))
@@ -1368,222 +1369,6 @@ class App:
         ttk.Button(bar, text='取消', command=top.destroy, width=10).pack(side=tk.RIGHT, padx=4)
         ttk.Button(bar, text='保存', command=do_save, width=10).pack(side=tk.RIGHT, padx=4)
 
-    def _open_engineer_settings(self):
-        """工程师设置（仅管理员）：只要登录账号即可使用，无需开始监控。"""
-        client = self.eng_client
-        if not self.logged_in or not client:
-            messagebox.showwarning('工程师设置', '请先登录账号，再设置工程师资料。',
-                                   parent=self._msg_parent())
-            return
-        if not self._is_login_admin():
-            messagebox.showwarning('工程师设置', '只有管理员才能设置工程师资料。',
-                                   parent=self._msg_parent())
-            return
-        self.btn_eng_settings.configure(state=tk.DISABLED)
-        self._log('正在读取后台工程师列表...')
-
-        def work():
-            err0 = client.ensure_login()
-            if err0:
-                lst, it_base, err = None, '/api/engineers', err0
-            else:
-                try:
-                    lst, it_base, err = client._fetch_engineer_list()
-                except Exception as e:
-                    lst, it_base, err = None, '/it', '读取异常：%s' % str(e)[:50]
-            self.root.after(0, lambda: self._engineer_pick_dialog(lst, err, it_base))
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _engineer_pick_dialog(self, lst, err, it_base='/it'):
-        """工程师选择弹窗（管理员从列表里选一个进入编辑）。"""
-        self.btn_eng_settings.configure(state=tk.NORMAL)
-        if err or not lst:
-            self._log(err or '读取工程师列表失败')
-            messagebox.showerror('工程师设置', err or '无法读取工程师列表', parent=self._msg_parent())
-            return
-        self._log('已读取 %d 名工程师' % len(lst))
-
-        def disp_name(txt):
-            """从列表行文本里提取工程师姓名。
-            下拉兜底格式是「姓名 - 手机号」；列表行格式是「用户名 姓名 手机 ...」。"""
-            if ' - ' in txt:
-                first = txt.split(' - ')[0].strip()
-                if first:
-                    return first
-            toks = txt.split()
-            if len(toks) >= 2:
-                return toks[1]
-            return txt
-
-        top = tk.Toplevel(self.root)
-        top.title('选择工程师')
-        self._raise_front(top)
-        ttk.Label(top, text='选择要编辑的工程师', font=('Microsoft YaHei', 12, 'bold')
-                  ).pack(pady=(12, 6))
-        lb = tk.Listbox(top, width=24, height=min(12, max(4, len(lst))),
-                        exportselection=False)
-        lb.pack(fill=tk.BOTH, expand=True, padx=20)
-        for _, txt in lst:
-            lb.insert(tk.END, disp_name(txt))
-        lb.selection_set(0)
-        msg = ttk.Label(top, text='', foreground='gray')
-        msg.pack(pady=2)
-
-        def do_open():
-            sel = lb.curselection()
-            if not sel:
-                msg.configure(text='请先选中一名工程师', foreground='red')
-                return
-            eid = lst[sel[0]][0]
-            top.destroy()
-            self.btn_eng_settings.configure(state=tk.DISABLED)
-            client = self.eng_client
-
-            def work():
-                perr0 = client.ensure_login()
-                if perr0:
-                    prof, perr = None, perr0
-                else:
-                    try:
-                        prof, perr = client._fetch_engineer_profile(eid, it_base)
-                    except Exception as e:
-                        prof, perr = None, '读取异常：%s' % str(e)[:50]
-                self.root.after(0, lambda: self._engineer_profile_dialog(prof, perr))
-
-            threading.Thread(target=work, daemon=True).start()
-
-        btns = ttk.Frame(top); btns.pack(pady=8)
-        ttk.Button(btns, text='编辑', command=do_open, width=10).pack(side=tk.LEFT, padx=6)
-        ttk.Button(btns, text='取消', command=top.destroy, width=10).pack(side=tk.LEFT, padx=6)
-        top.update_idletasks()
-        w, h = 460, top.winfo_reqheight()
-        x = max(0, (top.winfo_screenwidth() - w) // 2)
-        y = max(0, (top.winfo_screenheight() - h) // 2 - 30)
-        top.geometry('%dx%d+%d+%d' % (w, h, x, y))
-
-    def _engineer_profile_dialog(self, prof, err):
-        """工程师资料弹窗（后台线程读取完成后在主线程打开）。"""
-        self.btn_eng_settings.configure(state=tk.NORMAL)
-        if err or not prof:
-            self._log(err or '读取工程师资料失败')
-            messagebox.showerror('工程师设置', err or '无法读取工程师资料', parent=self._msg_parent())
-            return
-        self._log('已读取工程师「%s」（%s）的资料' % (prof.get('name') or prof.get('username'),
-                                                  prof.get('username')))
-        client = self.eng_client
-        top = tk.Toplevel(self.root)
-        top.title('工程师设置')
-        top.resizable(False, False)
-        self._raise_front(top)
-        ttk.Label(top, text='编辑工程师资料', font=('Microsoft YaHei', 12, 'bold')).pack(pady=(12, 6))
-
-        def add_row(text, value, editable=True):
-            r = ttk.Frame(top); r.pack(fill=tk.X, padx=20, pady=4)
-            ttk.Label(r, text=text, width=10).pack(side=tk.LEFT)
-            var = tk.StringVar(value=str(value or ''))
-            row_vars.append(var)  # 保留引用，防止被 GC 后输入框清空
-            e = ttk.Entry(r, textvariable=var, width=30)
-            if not editable:
-                e.configure(state='readonly')
-            e.pack(side=tk.LEFT, fill=tk.X, expand=True)
-            return var
-
-        row_vars = []
-        top._eng_vars = row_vars  # 引用挂在窗口上，函数返回后变量不被 GC
-        add_row('用户名：', prof.get('username'), editable=False)
-        name_var = add_row('姓名：', prof.get('name'))
-        mobile_var = add_row('手机：', prof.get('mobile'))
-        ext_var = add_row('分机：', prof.get('ext'))
-        tags_var = add_row('支持范围：', '，'.join(prof.get('tags') or []))
-        ttk.Label(top, text='支持范围多个条目用逗号分隔；保存后立即写回后台工程师资料。',
-                  foreground='gray').pack(anchor=tk.W, padx=20)
-        msg = ttk.Label(top, text='', foreground='gray')
-        msg.pack(pady=2)
-        btn_row = ttk.Frame(top)
-        btn_row.pack(pady=10)
-        save_btn = ttk.Button(btn_row, text='保存', width=12)
-
-        def eng_label():
-            return prof.get('name') or prof.get('username') or '该工程师'
-
-        def do_reset():
-            if not messagebox.askyesno(
-                    '密码重置',
-                    '确定把工程师「%s」的密码重置为 %s 吗？' % (eng_label(), RESET_PASSWORD),
-                    parent=self._msg_parent(top)):
-                return
-            reset_btn.configure(state=tk.DISABLED)
-            msg.configure(text='正在重置密码...', foreground='gray')
-
-            def work():
-                err0 = client.ensure_login()
-                if err0:
-                    ok, rmsg = False, err0
-                else:
-                    try:
-                        ok, rmsg = client.reset_engineer_password(prof, RESET_PASSWORD)
-                    except Exception as e:
-                        ok, rmsg = False, '重置异常：%s' % str(e)[:50]
-
-                def done():
-                    reset_btn.configure(state=tk.NORMAL)
-                    msg.configure(text='' if ok else rmsg,
-                                  foreground='green' if ok else 'red')
-                    self._log('工程师「%s」%s' % (eng_label(), rmsg))
-                    if ok:
-                        messagebox.showinfo('密码重置',
-                                            '密码已重置为 %s。' % RESET_PASSWORD,
-                                            parent=self._msg_parent(top))
-
-                self.root.after(0, done)
-
-            threading.Thread(target=work, daemon=True).start()
-
-        def do_save():
-            name = name_var.get().strip()
-            mobile = mobile_var.get().strip()
-            ext = ext_var.get().strip()
-            tags = [t.strip() for t in tags_var.get().replace('，', ',').split(',') if t.strip()]
-            if not name:
-                msg.configure(text='姓名不能为空', foreground='red')
-                return
-            save_btn.configure(state=tk.DISABLED)
-            msg.configure(text='正在保存...', foreground='gray')
-
-            def work():
-                err0 = client.ensure_login()
-                if err0:
-                    ok, smsg = False, err0
-                else:
-                    try:
-                        ok, smsg = client.save_engineer_profile(prof, name, mobile, ext, tags)
-                    except Exception as e:
-                        ok, smsg = False, '保存异常：%s' % str(e)[:50]
-
-                def done():
-                    save_btn.configure(state=tk.NORMAL)
-                    msg.configure(text='' if ok else smsg,
-                                  foreground='green' if ok else 'red')
-                    self._log('工程师「%s」资料%s' % (name, '保存成功' if ok else '保存失败：%s' % smsg))
-                    if ok:
-                        messagebox.showinfo('工程师设置', '工程师资料已保存到后台。', parent=self._msg_parent(top))
-                        top.destroy()
-
-                self.root.after(0, done)
-
-            threading.Thread(target=work, daemon=True).start()
-
-        save_btn.configure(command=do_save)
-        reset_btn = ttk.Button(btn_row, text='密码重置', width=12, command=do_reset)
-        reset_btn.pack(side=tk.LEFT, padx=6)
-        save_btn.pack(side=tk.LEFT, padx=6)
-        top.update_idletasks()
-        w, h = 430, top.winfo_reqheight()
-        x = max(0, (top.winfo_screenwidth() - w) // 2)
-        y = max(0, (top.winfo_screenheight() - h) // 2 - 30)
-        top.geometry('%dx%d+%d+%d' % (w, h, x, y))
-
     def _build_ui(self):
         frm = ttk.Frame(self.root, padding=12)
         frm.pack(fill=tk.BOTH, expand=True)
@@ -1684,10 +1469,6 @@ class App:
         self.btn_start.pack(side=tk.LEFT, padx=2)
         self.btn_panel = ttk.Button(btns, text='工单面板', command=self._open_panel)
         self.btn_panel.pack(side=tk.LEFT, padx=2)
-        self.btn_eng_settings = ttk.Button(btns, text='工程师设置',
-                                           command=self._open_engineer_settings,
-                                           state=tk.DISABLED)
-        self.btn_eng_settings.pack(side=tk.LEFT, padx=2)
         # 新增：账号管理 / 角色管理（非管理员置灰）；U 盘管控（仅 admin 账号显示）
         self.btn_accounts = ttk.Button(btns, text='账号管理',
                                        command=self._open_accounts, state=tk.DISABLED)
@@ -1845,10 +1626,6 @@ class App:
         self.login_pwd = pwd
         self.eng_client = self._make_eng_client()
         self._apply_login_ui()
-        # 登录态即启用工程师设置（管理员），无需等开始监控
-        if hasattr(self, 'btn_eng_settings'):
-            self.btn_eng_settings.configure(
-                state=tk.NORMAL if role == ROLE_ADMIN else tk.DISABLED)
         self._apply_manage_buttons()
         self._log('账号已登录：%s（%s）' % (self.login_name or user, role))
 
@@ -1864,8 +1641,6 @@ class App:
         self.username.set(self.saved_username)
         self.password.set(self.saved_password)
         self._apply_login_ui()
-        if hasattr(self, 'btn_eng_settings'):
-            self.btn_eng_settings.configure(state=tk.DISABLED)
         self._apply_manage_buttons()
         self._log('账号已退出')
 
@@ -2381,10 +2156,6 @@ class App:
             self.login_role = role or ''
             self.logged_in = True
             self._apply_login_ui()
-            # 工程师设置仅管理员可用：按登录角色启用/禁用按钮
-            if hasattr(self, 'btn_eng_settings'):
-                self.btn_eng_settings.configure(
-                    state=tk.NORMAL if role == ROLE_ADMIN else tk.DISABLED)
         self.root.after(0, ui)
 
     # ---------- 工单数据 ----------
@@ -3118,7 +2889,6 @@ class App:
                 self.monitor.stop()
             self.running = False
             self.btn_start.configure(text='开始监控', kind='login')
-            # 停止监控不影响登录态：工程师设置按钮保持登录时的可用状态
             if self._alarm_stop:
                 self._alarm_stop.set()
             self.pending.clear()
