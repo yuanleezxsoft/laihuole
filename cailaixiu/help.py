@@ -308,6 +308,22 @@ def _usb_reg_set(start):
     return True, 'winreg成功(Start=%d)' % start
   except Exception as e:
     results.append('winreg:' + str(e)[:50])
+  # 方法4（终极兜底）：以管理员身份拉起 reg.exe 写入。
+  # 即便报修端主进程是普通权限，这里弹一次 UAC，用户点“是”后由提权的 reg 写入，
+  # 从根上绕开「主进程启动提权失败」导致的权限不足。会弹一次 UAC 属正常现象。
+  try:
+    ps = ("$a='add HKLM\\SYSTEM\\CurrentControlSet\\Services\\USBSTOR /v Start "
+          "/t REG_DWORD /d %d /f'; "
+          "$p=Start-Process reg.exe -ArgumentList $a -Verb RunAs -Wait -PassThru; "
+          "if($p){exit $p.ExitCode}else{exit 99}" % start)
+    r = subprocess.run(['powershell', '-NoProfile', '-NonInteractive',
+                        '-ExecutionPolicy', 'Bypass', '-Command', ps],
+                       capture_output=True, text=True, timeout=60)
+    if r.returncode == 0:
+      return True, 'UAC提权写成功(Start=%d)' % start
+    results.append('UAC提权:' + (r.stderr or r.stdout or ('rc=%s' % r.returncode)).strip()[:40])
+  except Exception as e:
+    results.append('UAC提权异常:' + str(e)[:30])
   return False, '[%s] %s' % (_usb_priv_label(), ' | '.join(results))
 
 def _usb_acl_clean():
