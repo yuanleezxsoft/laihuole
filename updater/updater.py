@@ -3,10 +3,11 @@
 """通用独立更新器（纯标准库，兼容 Win7）。
 
 由客户端在退出前拉起，负责：
-  1. 等待旧主程序进程完全退出（避免 exe 被占用无法覆盖）
+  1. 等待旧主程序进程完全退出
   2. 校验新 exe 的 SHA256
-  3. 备份旧 exe 为 .bak，用新 exe 覆盖
-  4. 重新启动主程序（可选）
+  3. 备份旧 exe 为 .bak
+  4. 用「循环改名重试」绕过 Windows 对运行中 exe 的文件锁，覆盖为新 exe
+  5. 重新启动主程序（可选）
 
 用法（客户端只传一个参数——任务描述文件路径，避免中文路径/空格引号问题）：
   updater.exe <任务描述文件.json>
@@ -23,6 +24,10 @@
 设计要点：
   - 不使用任何第三方库（psutil 等），Python 3.8 可编译，Win7 可运行。
   - 全程静默，不写任何 .log（报修端要求无日志输出）。
+  - 关键教训：Windows 上判断 exe 是否解锁，绝不能用 open(r+b) 探测
+    （运行中的 exe 仍可被这样打开）；唯一可靠信号是 os.rename 真正成功。
+  - 只在更新失败时，于 .update_dl 内留一个隐藏诊断文件 _result.txt；
+    成功后整个 .update_dl（含该文件）会被删除，平常目录里没有任何多余文件。
   - 任何失败都保留旧程序不覆盖，保证客户端永远可用。
 """
 import hashlib
@@ -35,8 +40,19 @@ import time
 
 
 def log(*a):
-    """静默：不输出、不写文件。保留函数便于将来排错时一行开启。"""
+    """静默：不输出、不写文件。"""
     return
+
+
+def diag(source, msg):
+    """仅在失败时写诊断到 .update_dl/_result.txt（成功后随目录一起删除）。"""
+    try:
+        d = os.path.dirname(source)
+        if d and os.path.basename(d) == '.update_dl':
+            with open(os.path.join(d, '_result.txt'), 'w', encoding='utf-8') as f:
+                f.write(time.strftime('%Y-%m-%d %H:%M:%S') + ' ' + str(msg) + '\n')
+    except Exception:
+        pass
 
 
 def proc_alive(pid):
@@ -76,30 +92,75 @@ def wait_exit(pid, timeout=90):
     return True
 
 
-def wait_unlock(path, timeout=120):
-    """等待目标文件不再被占用。
-
-    关键：PyInstaller 单文件程序退出后，PID 可能已消失，但 Windows 上 exe
-    文件的句柄要过一小段时间才释放；这期间 os.replace 会失败。以独占写方式
-    尝试打开目标文件，能打开说明锁已释放，可以安全覆盖。
-    """
-    t0 = time.time()
-    while True:
-        try:
-            with open(path, 'r+b'):
-                return True
-        except Exception:
-            if time.time() - t0 >= timeout:
-                return False
-            time.sleep(0.3)
-
-
 def sha256_file(path):
     h = hashlib.sha256()
     with open(path, 'rb') as f:
         for chunk in iter(lambda: f.read(1024 * 1024), b''):
             h.update(chunk)
     return h.hexdigest()
+
+
+def replace_exe(target, source, timeout=120):
+    """用 source 覆盖 target。返回 (ok, 说明)。
+
+    Windows 上正在运行的 exe 无法被改名或删除；PyInstaller onefile 还有一层
+    bootloader 父进程，主进程 os._exit 后它仍持有 exe 句柄一小段时间。
+    唯一可靠的解锁信号是 os.rename 真正成功——因此循环改名直到成功。
+    """
+    tmp_old = target + '.old'
+    try:
+        if os.path.exists(tmp_old):
+            os.remove(tmp_old)
+    except Exception:
+        pass
+
+    # 阶段A：循环尝试把旧 exe 改名为 .old，直到成功（=句柄释放）或超时
+    renamed = False
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            os.rename(target, tmp_old)
+            renamed = True
+            break
+        except Exception:
+            time.sleep(0.3)
+    if not renamed:
+        # 兜底：某些环境允许直接写覆盖但不允许改名
+        try:
+            shutil.copy2(source, target)
+            if os.path.isfile(target) and os.path.getsize(target) > 0:
+                return True, 'direct-copy'
+        except Exception as e:
+            return False, 'rename超时且直接覆盖失败: %s' % e
+        return False, 'rename超时且目标为空'
+
+    # 阶段B：target 路径已让出，写入新 exe；对杀软短暂锁定也做重试
+    write_deadline = time.time() + 60
+    while time.time() < write_deadline:
+        try:
+            shutil.copy2(source, target)
+            if os.path.isfile(target) and os.path.getsize(target) > 0:
+                break
+            raise IOError('new exe empty')
+        except Exception:
+            time.sleep(0.3)
+    else:
+        # 写入失败：把旧 exe 改回原名，保证旧程序仍可用
+        try:
+            if os.path.exists(target):
+                os.remove(target)
+            os.rename(tmp_old, target)
+        except Exception:
+            pass
+        return False, '写入新exe失败，已回滚'
+
+    # 成功，删除 .old
+    try:
+        if os.path.exists(tmp_old):
+            os.remove(tmp_old)
+    except Exception:
+        pass
+    return True, 'ok'
 
 
 def restart_app(target):
@@ -140,26 +201,26 @@ def main():
     if not target or not source:
         return 1
     if not os.path.isfile(target):
+        diag(source, '找不到主程序: %s' % target)
         return 1
     if not os.path.isfile(source):
         return 1
 
     # 1) 等旧进程退出
     if not wait_exit(pid, 90):
+        diag(source, '等待旧进程退出超时 pid=%s' % pid)
         return 2
 
-    # 2) 等目标 exe 文件真正解锁（PID 退出≠文件句柄释放）
-    if not wait_unlock(target, 120):
-        return 2
-
-    # 3) 校验新包完整性
+    # 2) 校验新包完整性
     try:
         if expect and sha256_file(source) != expect:
+            diag(source, 'SHA256 校验不一致')
             return 3
-    except Exception:
+    except Exception as e:
+        diag(source, 'SHA256 校验异常: %s' % e)
         return 3
 
-    # 4) 备份旧版（.bak 是回滚保险；覆盖成功后保留供需要时手动回退）
+    # 3) 备份旧版（覆盖成功后保留 .bak 供手动回退）
     bak = target + '.bak'
     try:
         if os.path.exists(bak):
@@ -168,48 +229,13 @@ def main():
     except Exception:
         log('backup failed')
 
-    # 5) 覆盖：先 rename 旧 exe 让出路径，再 copy 新 exe 过去。
-    #    这样即便目标文件仍被短暂占用，也能通过「改名+新建」绕过锁定。
-    #    失败则把旧 exe 改回原名，保证旧程序可用。
-    tmp_old = target + '.old'
-    try:
-        if os.path.exists(tmp_old):
-            os.remove(tmp_old)
-    except Exception:
-        pass
-    try:
-        os.rename(target, tmp_old)          # 让出 target 路径
-    except Exception:
-        # 连改名都失败说明文件仍被强占，最后再尝试直接覆盖一次
-        try:
-            shutil.copy2(source, target)
-        except Exception:
-            return 4
-    else:
-        try:
-            shutil.copy2(source, target)    # 新 exe 写到 target
-            # 确认新文件落盘且非空
-            if not os.path.isfile(target) or os.path.getsize(target) == 0:
-                raise IOError('new exe empty')
-        except Exception:
-            # 写入失败：把旧 exe 改回来
-            try:
-                if os.path.exists(tmp_old):
-                    if os.path.exists(target):
-                        os.remove(target)
-                    os.rename(tmp_old, target)
-            except Exception:
-                pass
-            return 4
-        finally:
-            # 覆盖成功后删除 .old（若写入失败已在上面改回，这里只删残留）
-            try:
-                if os.path.exists(tmp_old):
-                    os.remove(tmp_old)
-            except Exception:
-                pass
+    # 4) 覆盖：循环改名重试，绕过运行中 exe 的文件锁
+    ok, why = replace_exe(target, source, timeout=120)
+    if not ok:
+        diag(source, '覆盖失败: %s' % why)
+        return 4
 
-    # 6) 清理临时下载目录（含任务文件）——不留下任何可见垃圾
+    # 5) 清理临时下载目录（含任务文件与任何诊断文件）——不留可见垃圾
     try:
         dl_dir = os.path.dirname(source)
         if dl_dir and os.path.basename(dl_dir) == '.update_dl':
@@ -217,9 +243,8 @@ def main():
     except Exception:
         pass
 
-    # 5) 重启主程序
+    # 6) 重启主程序
     if restart:
-        # 稍等片刻，让文件句柄彻底释放
         time.sleep(0.5)
         restart_app(target)
     return 0
@@ -228,5 +253,9 @@ def main():
 if __name__ == '__main__':
     try:
         sys.exit(main())
-    except Exception:
+    except Exception as e:
+        try:
+            diag(sys.argv[1] if len(sys.argv) > 1 else '', '未捕获异常: %s' % e)
+        except Exception:
+            pass
         sys.exit(99)
