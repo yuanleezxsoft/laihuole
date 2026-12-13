@@ -46,14 +46,14 @@ STATUS_FILE = 'notify_ticket_status.json'  # 工单处理状态持久化（重�
 DEFAULT_HOST = '127.0.0.1:8080'
 
 # ---- 自动更新（发布新版本时改 APP_VERSION 并重新编译）----
-APP_VERSION = '1.0.0'
+APP_VERSION = '1.0.1'
 CLIENT_KEY = 'notify'
 try:
     import autoupdate as auto_up
 except ImportError:
     auto_up = None
 COPYRIGHT = 'Copyright © 2026 YuanLi. All rights reserved.'
-TITLE_BASE = '宝东报修 - 新工单提示'
+TITLE_BASE = '工单管理'
 TITLE = TITLE_BASE + '  ' + COPYRIGHT
 ALERT_TITLE = '★ 新工单！点「确认工单」停止'  # 告警状态不带版权
 BUILTIN_SOUND = 'notify.wav'
