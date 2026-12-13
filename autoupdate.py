@@ -22,7 +22,9 @@ except ImportError:
 
 DL_DIR = '.update_dl'          # 临时下载目录（更新器成功后会删除）
 TASK_NAME = 'updater_task.json'
-DUMMY_VERSION = '1.0.0'        # 当前客户端版本（发布新版本时改这里并重新编译）
+# 注意：版本号不在本文件定义，由各客户端调用时传入：
+#   notify -> notify/notify.py 的 APP_VERSION
+#   报修端 -> cailaixiu/help.py 的 APP_VERSION（标准版与 Win7 版共用）
 
 
 def app_dir():
