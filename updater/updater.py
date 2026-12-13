@@ -76,6 +76,24 @@ def wait_exit(pid, timeout=90):
     return True
 
 
+def wait_unlock(path, timeout=120):
+    """等待目标文件不再被占用。
+
+    关键：PyInstaller 单文件程序退出后，PID 可能已消失，但 Windows 上 exe
+    文件的句柄要过一小段时间才释放；这期间 os.replace 会失败。以独占写方式
+    尝试打开目标文件，能打开说明锁已释放，可以安全覆盖。
+    """
+    t0 = time.time()
+    while True:
+        try:
+            with open(path, 'r+b'):
+                return True
+        except Exception:
+            if time.time() - t0 >= timeout:
+                return False
+            time.sleep(0.3)
+
+
 def sha256_file(path):
     h = hashlib.sha256()
     with open(path, 'rb') as f:
@@ -126,39 +144,72 @@ def main():
     if not os.path.isfile(source):
         return 1
 
-    # 1) 等旧进程退出（防止 exe 被占用）
+    # 1) 等旧进程退出
     if not wait_exit(pid, 90):
         return 2
 
-    # 2) 校验新包完整性
+    # 2) 等目标 exe 文件真正解锁（PID 退出≠文件句柄释放）
+    if not wait_unlock(target, 120):
+        return 2
+
+    # 3) 校验新包完整性
     try:
         if expect and sha256_file(source) != expect:
             return 3
     except Exception:
         return 3
 
-    # 3) 备份旧版 + 覆盖
+    # 4) 备份旧版（.bak 是回滚保险；覆盖成功后保留供需要时手动回退）
     bak = target + '.bak'
     try:
         if os.path.exists(bak):
             os.remove(bak)
         shutil.copy2(target, bak)
     except Exception:
-        # 备份失败不阻断替换；旧版即便无备份，新版本身已通过校验
         log('backup failed')
 
+    # 5) 覆盖：先 rename 旧 exe 让出路径，再 copy 新 exe 过去。
+    #    这样即便目标文件仍被短暂占用，也能通过「改名+新建」绕过锁定。
+    #    失败则把旧 exe 改回原名，保证旧程序可用。
+    tmp_old = target + '.old'
     try:
-        os.replace(source, target)
+        if os.path.exists(tmp_old):
+            os.remove(tmp_old)
     except Exception:
-        # 覆盖失败则尝试还原备份，保证旧程序仍可用
+        pass
+    try:
+        os.rename(target, tmp_old)          # 让出 target 路径
+    except Exception:
+        # 连改名都失败说明文件仍被强占，最后再尝试直接覆盖一次
         try:
-            if os.path.exists(bak):
-                shutil.copy2(bak, target)
+            shutil.copy2(source, target)
         except Exception:
-            pass
-        return 4
+            return 4
+    else:
+        try:
+            shutil.copy2(source, target)    # 新 exe 写到 target
+            # 确认新文件落盘且非空
+            if not os.path.isfile(target) or os.path.getsize(target) == 0:
+                raise IOError('new exe empty')
+        except Exception:
+            # 写入失败：把旧 exe 改回来
+            try:
+                if os.path.exists(tmp_old):
+                    if os.path.exists(target):
+                        os.remove(target)
+                    os.rename(tmp_old, target)
+            except Exception:
+                pass
+            return 4
+        finally:
+            # 覆盖成功后删除 .old（若写入失败已在上面改回，这里只删残留）
+            try:
+                if os.path.exists(tmp_old):
+                    os.remove(tmp_old)
+            except Exception:
+                pass
 
-    # 4) 清理临时下载目录（含任务文件）——不留下任何可见垃圾
+    # 6) 清理临时下载目录（含任务文件）——不留下任何可见垃圾
     try:
         dl_dir = os.path.dirname(source)
         if dl_dir and os.path.basename(dl_dir) == '.update_dl':
