@@ -44,6 +44,14 @@ except Exception:
 CONFIG_FILE = 'notify_config.json'
 STATUS_FILE = 'notify_ticket_status.json'  # 工单处理状态持久化（重启后仍显示已接单/已完成/已重做）
 DEFAULT_HOST = '127.0.0.1:8080'
+
+# ---- 自动更新（发布新版本时改 APP_VERSION 并重新编译）----
+APP_VERSION = '1.0.0'
+CLIENT_KEY = 'notify'
+try:
+    import autoupdate as auto_up
+except ImportError:
+    auto_up = None
 COPYRIGHT = 'Copyright © 2026 YuanLi. All rights reserved.'
 TITLE_BASE = '宝东报修 - 新工单提示'
 TITLE = TITLE_BASE + '  ' + COPYRIGHT
@@ -1150,6 +1158,7 @@ class App:
         self._remote_val = ''
         self._photo_refs = []   # 保留截图 PhotoImage 引用，防止被 GC 导致图片不显示
         self._build_ui()
+        self._check_update_async()  # 后台检查新版本（不阻塞界面启动）
 
     # ---------- 一机一码授权 ----------
     @staticmethod
@@ -2161,6 +2170,46 @@ class App:
         ttk.Button(bar, text='刷新', command=lambda: (top.destroy(), self._open_usb()),
                    width=10).pack(side=tk.LEFT, padx=2)
         ttk.Button(bar, text='关闭', command=top.destroy, width=10).pack(side=tk.RIGHT, padx=2)
+
+    # ---------- 自动更新 ----------
+    def _check_update_async(self):
+        """后台线程检查更新；发现新版且用户确认后，下载并交给 updater.exe。"""
+        if not auto_up:
+            return
+        base = 'http://' + ((self.host or DEFAULT_HOST).strip() or DEFAULT_HOST)
+
+        def worker():
+            try:
+                task, info, err = auto_up.check_and_prepare(base, CLIENT_KEY, APP_VERSION)
+                if task:
+                    ver = (info or {}).get('version', '新版本')
+                    note = (info or {}).get('note', '')
+                    def ask():
+                        msg = '发现管理端新版本 v%s。\n立即更新并重启程序吗？' % ver
+                        if note:
+                            msg += '\n\n更新说明：%s' % note
+                        if messagebox.askyesno('自动更新', msg, parent=self.root):
+                            if auto_up.launch(task):
+                                self._log('正在更新到 v%s，程序即将重启…' % ver)
+                                self.root.after(300, self._exit_for_update)
+                            else:
+                                messagebox.showwarning('更新失败',
+                                    '无法启动更新程序，请确认 updater.exe 与程序在同一目录。',
+                                    parent=self.root)
+                    self.root.after(0, ask)
+            except Exception:
+                pass  # 更新失败绝不影响主程序运行
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _exit_for_update(self):
+        """退出主程序，让 updater.exe 接管替换（必须先完全退出）。"""
+        try:
+            if getattr(sys, 'frozen', False):
+                os._exit(0)
+            self.root.destroy()
+        except Exception:
+            os._exit(0)
 
     def _log(self, msg):
         def ui():

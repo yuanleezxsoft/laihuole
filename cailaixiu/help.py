@@ -18,6 +18,34 @@ import threading
 import time
 import subprocess
 
+# ---- 自动更新（发布新版本时改 APP_VERSION 并重新编译）----
+APP_VERSION = '1.0.0'
+try:
+  import autoupdate as auto_up
+except ImportError:
+  auto_up = None
+
+# 标准版 / Win7 版共用本源码，按 exe 文件名区分更新通道
+def update_client_key():
+  name = os.path.basename(sys.executable if getattr(sys, 'frozen', False) else sys.argv[0]).lower()
+  return 'bdhelp_win7' if 'win7' in name else 'bdhelp'
+
+# 后台准备好更新任务后放到这里，主循环在空闲时执行（不打断正在报修的用户）
+PENDING_UPDATE = {'task': None, 'info': None}
+
+def start_update_check(host_url):
+  if not auto_up:
+    return
+  def worker():
+    try:
+      task, info, err = auto_up.check_and_prepare(host_url, update_client_key(), APP_VERSION)
+      if task:
+        PENDING_UPDATE['task'] = task
+        PENDING_UPDATE['info'] = info
+    except Exception:
+      pass  # 更新失败绝不影响报修主功能
+  threading.Thread(target=worker, daemon=True).start()
+
 def resource_path(rel):
   # PyInstaller 单文件打包后，资源在临时目录 _MEIPASS；开发时在当前目录
   try:
@@ -513,6 +541,18 @@ def Launcher():
     event, values = window.read(timeout=500)
     counter += 1
 
+    # 静默自动更新：后台已下载好新版本，且当前没有打开任何报修/回复窗口时，
+    # 退出主程序让 updater.exe 完成替换并重启（全程无提示，不打扰报修人）
+    if (PENDING_UPDATE.get('task') and auto_up and not win2_active):
+      task = PENDING_UPDATE['task']
+      PENDING_UPDATE['task'] = None
+      if auto_up.launch(task):
+        try:
+          window.close()
+        except Exception:
+          pass
+        os._exit(0)
+
     to_be_fixed = (Ticket.select()
                       .where(Ticket.is_fixed == False)
                       .count())
@@ -689,6 +729,11 @@ if __name__ == '__main__':
   # 启动 U 盘管控后台服务（轮询领取指令 + 守护防篡改），失败不影响报修主界面
   try:
     start_usb_service(host, get_mac())
+  except Exception:
+    pass
+  # 静默检查新版本：后台下载好后在 Launcher 主循环空闲时自动更新，不打断报修
+  try:
+    start_update_check(host)
   except Exception:
     pass
   Launcher()

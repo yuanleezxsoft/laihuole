@@ -19,6 +19,9 @@ except Exception:
     pass
 
 PYI = [sys.executable, '-m', 'PyInstaller']
+# 共享模块 autoupdate.py 在仓库根目录，编译时加入模块搜索路径，
+# 使 notify.py / help.py 里的 `import autoupdate` 能被 PyInstaller 收集。
+SEARCH_PATH = ['--paths', ROOT]
 
 
 def run(args, cwd):
@@ -41,7 +44,8 @@ def collect(subdir, exe_name):
 
 # ---------- 1. 工单管理端 notify ----------
 notify_dir = os.path.join(ROOT, 'notify')
-run(PYI + [
+run(PYI + SEARCH_PATH + [
+    '--hidden-import', 'autoupdate',
     '--onefile', '--noconsole', '--clean', '--noconfirm',
     '--name', '工单提示音',
     '--icon', 'app.ico',
@@ -72,7 +76,8 @@ ico_src = os.path.join(notify_dir, 'app.ico')
 ico_dst = os.path.join(repair_dir, 'app.ico')
 if not os.path.isfile(ico_dst):
     shutil.copy2(ico_src, ico_dst)
-run(PYI + [
+run(PYI + SEARCH_PATH + [
+    '--hidden-import', 'autoupdate',
     '--onefile', '--noconsole', '--clean', '--noconfirm',
     '--name', 'bdhelp',
     '--icon', 'app.ico',
@@ -84,6 +89,16 @@ run(PYI + [
     'help.py',
 ], repair_dir)
 collect('cailaixiu', 'bdhelp')
+
+# ---------- 4. 通用独立更新器 updater.exe（纯标准库） ----------
+updater_dir = os.path.join(ROOT, 'updater')
+run(PYI + SEARCH_PATH + [
+    '--hidden-import', 'autoupdate',
+    '--onefile', '--noconsole', '--clean', '--noconfirm',
+    '--name', 'updater',
+    'updater.py',
+], updater_dir)
+collect('updater', 'updater')
 
 print('\n===== ALL BUILDS DONE =====', flush=True)
 for name in os.listdir(ART):

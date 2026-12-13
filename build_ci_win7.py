@@ -21,6 +21,8 @@ except Exception:
     pass
 
 PYI = [sys.executable, '-m', 'PyInstaller']
+# 共享模块 autoupdate.py 在仓库根目录，加入模块搜索路径以便 help.py import
+SEARCH_PATH = ['--paths', ROOT]
 
 
 def run(args, cwd):
@@ -48,7 +50,8 @@ ico_dst = os.path.join(repair_dir, 'app.ico')
 if not os.path.isfile(ico_dst) and os.path.isfile(ico_src):
     shutil.copy2(ico_src, ico_dst)
 
-run(PYI + [
+run(PYI + SEARCH_PATH + [
+    '--hidden-import', 'autoupdate',
     '--onefile', '--noconsole', '--clean', '--noconfirm',
     '--name', 'bdhelp_win7',
     '--icon', 'app.ico',
@@ -60,6 +63,16 @@ run(PYI + [
     'help.py',
 ], repair_dir)
 collect('cailaixiu', 'bdhelp_win7', 'bdhelp_win7')
+
+# ---------- 兼容 Win7 的通用更新器 updater.exe（纯标准库） ----------
+updater_dir = os.path.join(ROOT, 'updater')
+run(PYI + SEARCH_PATH + [
+    '--hidden-import', 'autoupdate',
+    '--onefile', '--noconsole', '--clean', '--noconfirm',
+    '--name', 'updater',
+    'updater.py',
+], updater_dir)
+collect('updater', 'updater', 'updater')
 
 print('\n===== WIN7 BUILD DONE =====', flush=True)
 for name in os.listdir(ART):

@@ -22,11 +22,12 @@ import sqlite3
 import sys
 import threading
 import time
+import urllib.parse
 from datetime import datetime, timedelta
 from functools import wraps
 
 from flask import (Flask, Response, g, jsonify, redirect, render_template,
-                   render_template_string, request, session, url_for)
+                   render_template_string, request, session, url_for, send_file)
 from werkzeug.security import check_password_hash, generate_password_hash
 
 # ---------------------------------------------------------------- 基础配置
@@ -41,6 +42,18 @@ DATA_DIR = os.path.join(BASE, 'data')
 SHOT_DIR = os.path.join(DATA_DIR, 'screenshots')
 DB_PATH = os.path.join(DATA_DIR, 'data.db')
 os.makedirs(SHOT_DIR, exist_ok=True)
+
+# ---- 自动更新：新版本 exe 放在服务端程序目录的 updates/ 下，manifest.json 描述版本 ----
+UPDATES_DIR = os.path.join(BASE, 'updates')
+UPDATE_MANIFEST = os.path.join(UPDATES_DIR, 'manifest.json')
+os.makedirs(UPDATES_DIR, exist_ok=True)
+
+# 每个客户端：key -> 配置文件名 / exe 文件名（用于生成更新包地址）
+UPDATE_CLIENTS = {
+    'notify':       {'label': '管理端（工单提示音）', 'exe': '工单提示音.exe'},
+    'bdhelp':       {'label': '报修端（bdhelp）', 'exe': 'bdhelp.exe'},
+    'bdhelp_win7':  {'label': '报修端 Win7 版', 'exe': 'bdhelp_win7.exe'},
+}
 
 DEFAULT_PORT = 8080
 ONLINE_MINUTES = 15          # 终端最后在线距今多少分钟内视为在线
@@ -1298,6 +1311,7 @@ NAV = """
   {% if can_account %}<a href="/accounts" data-page="accounts">账号管理</a>{% endif %}
   {% if can_role %}<a href="/roles" data-page="roles">角色管理</a>{% endif %}
   {% if can_usb %}<a href="/usb" data-page="usb">U 盘管控</a>{% endif %}
+  {% if role == 'admin' %}<a href="/updates" data-page="updates">自动更新</a>{% endif %}
   {% endif %}
   <span class="right">{{ name }}（{{ role_label }}）
     <a href="#" onclick="changePwd();return false;">改密码</a>
@@ -1328,6 +1342,147 @@ async function doChangePwd(){var o=document.getElementById('pwOld').value,
  document.getElementById('pwdDlg').close();}
 </script>
 """
+
+
+# =================================================================
+# 自动更新：版本清单 + 检查/下载/上传（客户端只需内网访问服务端）
+# =================================================================
+def load_update_manifest():
+    """读取 updates/manifest.json；不存在或损坏时返回空字典。"""
+    try:
+        with open(UPDATE_MANIFEST, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_update_manifest(data):
+    os.makedirs(UPDATES_DIR, exist_ok=True)
+    tmp = UPDATE_MANIFEST + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, UPDATE_MANIFEST)
+
+
+def _ver_tuple(s):
+    """'1.2.3' -> (1,2,3)，用于版本大小比较。"""
+    out = []
+    for part in str(s or '').split('.'):
+        try:
+            out.append(int(part))
+        except Exception:
+            out.append(0)
+    return tuple(out)
+
+
+@app.route('/api/update/check')
+def api_update_check():
+    """客户端检查更新：?client=notify&ver=1.0.0
+    返回 {update:bool, version, url, sha256, size, note}；无需登录（报修端匿名常驻）。"""
+    client = (request.args.get('client') or '').strip()
+    ver = (request.args.get('ver') or '').strip()
+    mf = load_update_manifest()
+    item = mf.get(client)
+    if not item or not item.get('file'):
+        return jsonify(update=False)
+    path = os.path.join(UPDATES_DIR, str(item['file']))
+    if not os.path.isfile(path):
+        return jsonify(update=False)
+    latest = str(item.get('version', '0'))
+    if _ver_tuple(ver) >= _ver_tuple(latest):
+        return jsonify(update=False)
+    return jsonify(update=True, version=latest,
+                   url='/api/update/download/' + urllib.parse.quote(str(item['file'])),
+                   sha256=str(item.get('sha256', '')),
+                   size=os.path.getsize(path),
+                   note=str(item.get('note', '')))
+
+
+@app.route('/api/update/download/<path:fname>')
+def api_update_download(fname):
+    """下载更新包：文件名必须来自清单登记的条目，防目录穿越。"""
+    mf = load_update_manifest()
+    allowed = {str(v['file']) for v in mf.values() if isinstance(v, dict) and v.get('file')}
+    if fname not in allowed:
+        return Response('Not Found', status=404)
+    path = os.path.join(UPDATES_DIR, fname)
+    if not os.path.isfile(path):
+        return Response('Not Found', status=404)
+    return send_file(path, as_attachment=True, download_name=fname)
+
+
+@app.route('/api/update/manifest', methods=['GET'])
+@admin_required
+def api_update_manifest():
+    """网页后台读取更新清单。"""
+    mf = load_update_manifest()
+    out = []
+    for key, meta in UPDATE_CLIENTS.items():
+        item = mf.get(key) or {}
+        out.append({'client': key, 'label': meta['label'],
+                    'version': str(item.get('version', '')),
+                    'file': str(item.get('file', '')),
+                    'size': (os.path.getsize(os.path.join(UPDATES_DIR, str(item['file'])))
+                             if item.get('file') and os.path.isfile(
+                                 os.path.join(UPDATES_DIR, str(item['file']))) else 0),
+                    'sha256': str(item.get('sha256', '')),
+                    'note': str(item.get('note', '')),
+                    'uploaded_at': str(item.get('uploaded_at', ''))})
+    return jsonify(ok=True, items=out, clients=UPDATE_CLIENTS)
+
+
+@app.route('/api/update/upload', methods=['POST'])
+@admin_required
+def api_update_upload():
+    """网页后台上传新版本 exe：client/version/note + 文件。自动计算 SHA256。"""
+    import hashlib
+    client = (request.form.get('client') or '').strip()
+    version = (request.form.get('version') or '').strip()
+    note = (request.form.get('note') or '').strip()
+    if client not in UPDATE_CLIENTS:
+        return jsonify(ok=False, msg='未知的客户端类型')
+    if not version:
+        return jsonify(ok=False, msg='请填写版本号')
+    f = request.files.get('file')
+    if not f or not f.filename:
+        return jsonify(ok=False, msg='请选择 exe 文件')
+    ext = os.path.splitext(f.filename)[1].lower()
+    if ext != '.exe':
+        return jsonify(ok=False, msg='仅支持 .exe 文件')
+    # 统一文件名：<client>_<version>.exe，避免同名覆盖与目录穿越
+    safe_ver = re.sub(r'[^0-9A-Za-z._-]', '_', version)
+    fname = '%s_%s.exe' % (client, safe_ver)
+    path = os.path.join(UPDATES_DIR, fname)
+    f.save(path)
+    sha = hashlib.sha256()
+    with open(path, 'rb') as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b''):
+            sha.update(chunk)
+    mf = load_update_manifest()
+    mf[client] = {'version': version, 'file': fname, 'sha256': sha.hexdigest(),
+                  'note': note, 'uploaded_at': datetime.now().strftime(TIME_FMT)}
+    save_update_manifest(mf)
+    return jsonify(ok=True, msg='已发布 %s 版本 %s' % (UPDATE_CLIENTS[client]['label'], version))
+
+
+@app.route('/api/update/delete', methods=['POST'])
+@admin_required
+def api_update_delete():
+    """删除某客户端的更新包与清单条目。"""
+    data = request.get_json(silent=True) or {}
+    client = (data.get('client') or '').strip()
+    if client not in UPDATE_CLIENTS:
+        return jsonify(ok=False, msg='未知的客户端类型')
+    mf = load_update_manifest()
+    item = mf.pop(client, None)
+    if item and item.get('file'):
+        try:
+            os.remove(os.path.join(UPDATES_DIR, str(item['file'])))
+        except Exception:
+            pass
+    save_update_manifest(mf)
+    return jsonify(ok=True, msg='已撤销该客户端的更新发布')
 
 
 @app.route('/_badge.png')
@@ -2047,6 +2202,76 @@ document.querySelectorAll('nav a').forEach(function(a){if(a.dataset.page==='usb'
     body = render_template_string(body_tpl, terminals=terminals, log=log,
                                   online_min=ONLINE_MINUTES)
     return page(body, 'usb', 'U 盘管控')
+
+
+@app.route('/updates')
+@admin_required
+def web_updates():
+    """网页后台：自动更新发布管理。"""
+    mf = load_update_manifest()
+    rows = []
+    for key, meta in UPDATE_CLIENTS.items():
+        item = mf.get(key) or {}
+        rows.append({'client': key, 'label': meta['label'],
+                     'version': str(item.get('version', '')),
+                     'file': str(item.get('file', '')),
+                     'sha256': str(item.get('sha256', '')),
+                     'note': str(item.get('note', '')),
+                     'uploaded_at': str(item.get('uploaded_at', ''))})
+    options = ''.join('<option value="%s">%s</option>' % (k, v['label'])
+                      for k, v in UPDATE_CLIENTS.items())
+    cards = []
+    for r in rows:
+        if r['version']:
+            cards.append(
+                '<div class="card" style="margin-bottom:14px">'
+                '<h3>%s <span style="color:#2e7d32">v%s</span></h3>'
+                '<p class="muted">文件：%s　上传时间：%s</p>'
+                '<p class="muted" style="word-break:break-all">SHA256：%s</p>'
+                '<p>%s</p>'
+                '<button class="btn sm red" onclick="delUpdate(\'%s\')">撤销发布</button>'
+                '</div>' % (r['label'], r['version'], r['file'] or '-',
+                            r['uploaded_at'] or '-', r['sha256'] or '-',
+                            r['note'] or '（无更新说明）', r['client']))
+        else:
+            cards.append('<div class="card" style="margin-bottom:14px">'
+                         '<h3>%s <span class="muted">未发布更新</span></h3></div>' % r['label'])
+    body = """
+<div class="card">
+ <h3>发布新版本</h3>
+ <p class="muted">把编译好的 exe 上传到这里，客户端启动后会自动检查并下载安装（仅在内网传输）。
+   管理端与报修端各自独立，可分别发布。</p>
+ <form id="upForm" enctype="multipart/form-data">
+  <p><select name="client" style="width:240px;padding:6px">__OPTIONS__</select></p>
+  <p><input name="version" placeholder="版本号，如 1.0.1" style="width:240px;padding:6px"></p>
+  <p><input name="note" placeholder="更新说明（可选）" style="width:360px;padding:6px"></p>
+  <p><input type="file" name="file" accept=".exe"></p>
+  <p><button type="submit" class="btn">上传并发布</button></p>
+ </form>
+</div>
+__CARDS__
+<script>
+document.querySelectorAll('nav a').forEach(function(a){if(a.dataset.page==='updates')a.className='on';});
+function toast(m,bad){var t=document.getElementById('toast');t.textContent=m;t.style.display='block';
+ t.style.background=bad?'#a94442':'#243b53';setTimeout(function(){t.style.display='none'},2600);}
+document.getElementById('upForm').addEventListener('submit',async function(e){
+ e.preventDefault();
+ var d=new FormData(e.target);
+ var r=await fetch('/api/update/upload',{method:'POST',body:d,headers:{'X-Requested-With':'fetch'}});
+ var j=await r.json().catch(function(){return{ok:false,msg:'响应异常'}});
+ toast(j.msg||(j.ok?'发布成功':'发布失败'),!j.ok);
+ if(j.ok)setTimeout(function(){location.reload();},900);
+});
+async function delUpdate(client){
+ if(!confirm('确定撤销 '+client+' 的更新发布吗？客户端将无法再下载该版本。'))return;
+ var r=await fetch('/api/update/delete',{method:'POST',headers:{'Content-Type':'application/json',
+   'X-Requested-With':'fetch'},body:JSON.stringify({client:client})});
+ var j=await r.json().catch(function(){return{ok:false}});
+ toast(j.msg||'已撤销',!j.ok);if(j.ok)setTimeout(function(){location.reload();},700);
+}
+</script>
+""".replace('__OPTIONS__', options).replace('__CARDS__', ''.join(cards))
+    return page(body, 'updates', '自动更新')
 
 
 # =================================================================
