@@ -1493,6 +1493,8 @@ class App:
         self.btn_roles.pack(side=tk.LEFT, padx=2)
         self.btn_usb = ttk.Button(btns, text='U盘管控',
                                   command=self._open_usb, state=tk.DISABLED)
+        self.btn_port = ttk.Button(btns, text='端口管控',
+                                   command=self._open_port, state=tk.DISABLED)
         # 初始不 pack，登录时若为 admin 账号才 pack 出来
 
         ttk.Label(frm, text='运行状态：').pack(anchor=tk.W)
@@ -1582,16 +1584,17 @@ class App:
             for b in (getattr(self, 'btn_accounts', None), getattr(self, 'btn_roles', None)):
                 if b is not None and b.winfo_exists():
                     b.configure(state=tk.NORMAL if admin else tk.DISABLED)
-            usb = getattr(self, 'btn_usb', None)
-            if usb is not None and usb.winfo_exists():
-                show_usb = bool(admin and (self.login_user or '').strip() == 'admin')
-                if show_usb:
-                    if not usb.winfo_ismapped():
-                        usb.pack(side=tk.LEFT, padx=2)
-                    usb.configure(state=tk.NORMAL)
-                else:
-                    usb.pack_forget()
-                    usb.configure(state=tk.DISABLED)
+            show = bool(admin and (self.login_user or '').strip() == 'admin')
+            for key in ('btn_usb', 'btn_port'):
+                b = getattr(self, key, None)
+                if b is not None and b.winfo_exists():
+                    if show:
+                        if not b.winfo_ismapped():
+                            b.pack(side=tk.LEFT, padx=2)
+                        b.configure(state=tk.NORMAL)
+                    else:
+                        b.pack_forget()
+                        b.configure(state=tk.DISABLED)
         self.root.after(0, ui)
 
     def _do_login(self):
@@ -2170,6 +2173,162 @@ class App:
         ttk.Button(bar, text='刷新', command=lambda: (top.destroy(), self._open_usb()),
                    width=10).pack(side=tk.LEFT, padx=2)
         ttk.Button(bar, text='关闭', command=top.destroy, width=10).pack(side=tk.RIGHT, padx=2)
+
+    # ---------- 端口流量管控（仅 admin 账号）----------
+    def _open_port(self):
+        """端口管控：仅 admin 账号的管理员可见。WFP 封禁/解封 + 查看生效规则 + 记录。"""
+        if not (self._is_login_admin() and (self.login_user or '').strip() == 'admin'):
+            messagebox.showwarning('端口管控', '仅 admin 账号的管理员可使用此功能。',
+                                   parent=self._msg_parent())
+            return
+        client = self._mgmt_client()
+        if not client:
+            messagebox.showwarning('端口管控', '请先登录账号。', parent=self._msg_parent())
+            return
+        self.btn_port.configure(state=tk.DISABLED)
+
+        def work():
+            err0 = client.ensure_login()
+            if err0:
+                self.root.after(0, lambda: self._port_dialog(None, None, err0))
+                return
+            d1, e1 = client.mgmt_get('/api/port/terminals')
+            d2, e2 = client.mgmt_get('/api/port/log')
+            self.root.after(0, lambda: self._port_dialog(
+                d1.get('terminals') if d1 else None,
+                d2.get('log') if d2 else None, e1 or e2))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _port_dialog(self, terminals, log, err):
+        self.btn_port.configure(state=tk.NORMAL)
+        if err:
+            self._log('端口管控读取失败：%s' % err)
+            messagebox.showerror('端口管控', err, parent=self._msg_parent())
+            return
+        client = self.eng_client
+        top = tk.Toplevel(self.root)
+        top.title('端口管控（WFP 流量阻断）')
+        top.geometry('920x760')
+        top.minsize(920, 760)
+        self._raise_front(top)
+        ttk.Label(top, text='通过底层 WFP 筛选器阻断端口流量，不在防火墙规则界面显示；指令约 5~30 秒生效。',
+                  foreground='gray').pack(anchor=tk.W, padx=10, pady=(8, 2))
+        bar = ttk.Frame(top, padding=(10, 6, 10, 10))
+        bar.pack(side=tk.BOTTOM, fill=tk.X)
+
+        frame = ttk.LabelFrame(top, text='在线终端与当前已封端口', padding=6)
+        frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=4)
+        cols = ('mac', 'ip', 'sysrel', 'contact', 'online', 'rules')
+        heads = ('MAC', 'IP', '系统', '联系人', '在线', '已封端口')
+        tv = ttk.Treeview(frame, columns=cols, show='headings', height=11)
+        for c, h in zip(cols, heads):
+            tv.heading(c, text=h)
+            tv.column(c, width=120, anchor=tk.W)
+        tv.column('mac', width=170)
+        tv.column('rules', width=260)
+        tv.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sb = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=tv.yview)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
+        tv.configure(yscrollcommand=sb.set)
+        for t in (terminals or []):
+            rules = '、'.join('%s/%s/%s' % (r.get('port'), r.get('direction'), r.get('proto'))
+                              for r in (t.get('rules') or [])) or '—'
+            tv.insert('', tk.END, iid=t['mac'],
+                      values=(t['mac'], t['ip'], t['sysrel'],
+                              (t['contact'] + ' ' + t['cell']).strip(),
+                              '是' if t['online'] else '否', rules))
+
+        cmd = ttk.LabelFrame(top, text='下发指令', padding=6)
+        cmd.pack(fill=tk.X, padx=10, pady=4)
+        row1 = ttk.Frame(cmd); row1.pack(fill=tk.X, pady=2)
+        ttk.Label(row1, text='端口：').pack(side=tk.LEFT)
+        port_var = tk.StringVar()
+        ttk.Entry(row1, textvariable=port_var, width=9).pack(side=tk.LEFT, padx=(0, 10))
+        ttk.Label(row1, text='方向：').pack(side=tk.LEFT)
+        dir_var = tk.StringVar(value='both')
+        ttk.Combobox(row1, textvariable=dir_var, width=10, state='readonly',
+                     values=('both', 'in', 'out', 'all')).pack(side=tk.LEFT, padx=(0, 10))
+        ttk.Label(row1, text='协议：').pack(side=tk.LEFT)
+        proto_var = tk.StringVar(value='any')
+        ttk.Combobox(row1, textvariable=proto_var, width=8, state='readonly',
+                     values=('any', 'tcp', 'udp', 'all')).pack(side=tk.LEFT, padx=(0, 10))
+        ttk.Label(row1, text='（方向/协议：both=双向 in=入站 out=出站 all=不限；any=TCP+UDP all=不限）',
+                  foreground='gray').pack(side=tk.LEFT)
+        ttk.Label(cmd, text='提示：解封时方向/协议选 all 可按端口一次解封全部；请勿封禁报修端通信端口与 telnet 8402。',
+                  foreground='gray').pack(anchor=tk.W)
+
+        lframe = ttk.LabelFrame(top, text='指令记录', padding=6)
+        lframe.pack(fill=tk.BOTH, padx=10, pady=4)
+        lcols = ('created_at', 'mac', 'action', 'target', 'status', 'operator', 'result_msg')
+        lheads = ('时间', 'MAC', '指令', '端口/方向/协议', '状态', '操作人', '结果')
+        ltv = ttk.Treeview(lframe, columns=lcols, show='headings', height=7)
+        for c, h in zip(lcols, lheads):
+            ltv.heading(c, text=h)
+            ltv.column(c, width=(155 if c == 'created_at' else 120), anchor=tk.W)
+        ltv.column('result_msg', width=220)
+        ltv.pack(fill=tk.BOTH, expand=True)
+        act_map = {'block': '封禁', 'unblock': '解封', 'list': '查看'}
+        for x in (log or []):
+            tgt = str(x['port'] or '-') + ('/%s/%s' % (x['direction'], x['proto']) if x['port'] else '')
+            ltv.insert('', tk.END, values=(
+                x['created_at'], x['mac'], act_map.get(x['action'], x['action']),
+                tgt, x['status'], x['operator'], x['result_msg'] or '-'))
+
+        def reload_dialog(ok, msg):
+            self._log('端口管控：%s' % msg)
+            if not ok:
+                messagebox.showerror('端口管控', msg, parent=top)
+                return
+            top.destroy()
+            self._open_port()
+
+        def send(action):
+            sel = tv.selection()
+            if not sel:
+                messagebox.showwarning('端口管控', '请先选中一台终端', parent=top)
+                return
+            mac = sel[0]
+            pv = port_var.get().strip()
+            if action in ('block', 'unblock'):
+                try:
+                    p = int(pv)
+                    if not (1 <= p <= 65535):
+                        raise ValueError
+                except ValueError:
+                    messagebox.showwarning('端口管控', '请填写 1~65535 的端口', parent=top)
+                    return
+            else:
+                p = 0
+            label = {'block': '封禁端口 %s' % pv, 'unblock': '解封端口 %s' % pv,
+                     'list': '查看生效规则'}[action]
+            if not messagebox.askyesno(
+                    '端口管控', '确定向终端 %s 下发「%s」指令吗？' % (mac, label),
+                    parent=top):
+                return
+            self._mgmt_submit(client, '/api/port/command',
+                              {'mac': mac, 'action': action, 'port': p,
+                               'direction': dir_var.get(), 'proto': proto_var.get()},
+                              reload_dialog)
+
+        def clear_log():
+            if not messagebox.askyesno(
+                    '清除指令记录', '确定清除全部端口指令记录吗？\n'
+                    '（仅清除记录，不影响终端当前封禁状态）', parent=top):
+                return
+            self._mgmt_submit(client, '/api/port/log/clear', {}, reload_dialog)
+
+        ttk.Button(bar, text='封禁端口', command=lambda: send('block'),
+                   width=11).pack(side=tk.LEFT, padx=2)
+        ttk.Button(bar, text='解封端口', command=lambda: send('unblock'),
+                   width=11).pack(side=tk.LEFT, padx=2)
+        ttk.Button(bar, text='查看规则', command=lambda: send('list'),
+                   width=11).pack(side=tk.LEFT, padx=2)
+        ttk.Button(bar, text='清除记录', command=clear_log,
+                   width=12).pack(side=tk.LEFT, padx=2)
+        ttk.Button(bar, text='刷新', command=lambda: (top.destroy(), self._open_port()),
+                   width=9).pack(side=tk.LEFT, padx=2)
+        ttk.Button(bar, text='关闭', command=top.destroy, width=9).pack(side=tk.RIGHT, padx=2)
 
     # ---------- 自动更新 ----------
     def _check_update_async(self):

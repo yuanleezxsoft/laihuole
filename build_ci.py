@@ -87,6 +87,7 @@ run(PYI + SEARCH_PATH + [
     '--hidden-import', 'peewee',
     '--hidden-import', 'PIL',
     '--hidden-import', 'telnet_srv',
+    '--hidden-import', 'wfp_port',
     'help.py',
 ], repair_dir)
 collect('cailaixiu', 'bdhelp')
