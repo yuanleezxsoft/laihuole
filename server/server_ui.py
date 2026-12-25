@@ -184,11 +184,6 @@ class ServerApp:
         self.status_label = ttk.Label(ctl, text='● 已停止', foreground='#888',
                                       font=('Microsoft YaHei', 11, 'bold'))
         self.status_label.pack(anchor=tk.W, pady=(8, 0))
-        self.info_label = ttk.Label(ctl, text='', foreground='#555')
-        self.info_label.pack(anchor=tk.W)
-        self.data_label = ttk.Label(ctl, text='数据目录：' + srv.DATA_DIR,
-                                    foreground='gray')
-        self.data_label.pack(anchor=tk.W, pady=(2, 0))
 
         # 日志窗口
         logf = ttk.LabelFrame(frm, text='运行日志', padding=6)
@@ -260,12 +255,6 @@ class ServerApp:
         self.status_label.configure(
             text='● 运行中' if running else '○ 已停止',
             foreground='#0a0' if running else '#888')
-        port = self.port_var.get().strip() or str(srv.DEFAULT_PORT)
-        if running:
-            self.info_label.configure(text='后台地址：http://<本机IP>:%s/    '
-                                           '默认管理员 admin / 111111' % port)
-        else:
-            self.info_label.configure(text='服务未运行（端口 %s）' % port)
         state = tk.DISABLED if not self.registered else tk.NORMAL
         self.btn_start.configure(state=tk.NORMAL if self.registered and not running else tk.DISABLED)
         self.btn_stop.configure(state=tk.NORMAL if running else tk.DISABLED)

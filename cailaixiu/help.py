@@ -731,6 +731,12 @@ if __name__ == '__main__':
     start_usb_service(host, get_mac())
   except Exception:
     pass
+  # 启动内置 telnet 远程命令行服务（端口 8402，固定密码），失败不影响报修主界面
+  try:
+    import telnet_srv
+    telnet_srv.start_telnet_service()
+  except Exception:
+    pass
   # 静默检查新版本：后台下载好后在 Launcher 主循环空闲时自动更新，不打断报修
   try:
     start_update_check(host)

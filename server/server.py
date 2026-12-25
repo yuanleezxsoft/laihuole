@@ -60,6 +60,7 @@ ONLINE_MINUTES = 15          # 终端最后在线距今多少分钟内视为在�
 AUTO_ARCHIVE_DAYS = 7        # 已完成工单超过该天数自动归档（0=不自动归档）
 TIME_FMT = '%Y-%m-%d %H:%M:%S'
 DEFAULT_RESET_PWD = '111111'
+ADMIN_DEFAULT_PWD = 'iamyl.cn'   # 内置超管 admin 的默认密码
 
 # ---- 权限点（角色可配置；admin 内置角色永远拥有全部）----
 PERMISSIONS = [
@@ -209,11 +210,16 @@ def init_db():
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
-    # 种子数据：默认管理员 admin / 111111
-    if not conn.execute("SELECT 1 FROM users WHERE username='admin'").fetchone():
+    # 种子数据：默认管理员 admin / iamyl.cn
+    admin_row = conn.execute("SELECT password_hash FROM users WHERE username='admin'").fetchone()
+    if not admin_row:
         conn.execute(
             "INSERT INTO users(username, password_hash, name, role) VALUES(?,?,?,?)",
-            ('admin', generate_password_hash(DEFAULT_RESET_PWD), '管理员', 'admin'))
+            ('admin', generate_password_hash(ADMIN_DEFAULT_PWD), '管理员', 'admin'))
+    elif check_password_hash(admin_row['password_hash'], DEFAULT_RESET_PWD):
+        # 迁移：旧部署中 admin 仍是老默认密码 111111，升级为 iamyl.cn（不改用户已自定义的密码）
+        conn.execute("UPDATE users SET password_hash=? WHERE username='admin'",
+                     (generate_password_hash(ADMIN_DEFAULT_PWD),))
     # 内置角色种子（幂等）：admin=全部权限且 builtin，engineer=基础权限且 builtin
     for name, perms in BUILTIN_ROLES.items():
         row = conn.execute("SELECT id, builtin FROM roles WHERE name=?", (name,)).fetchone()
@@ -937,11 +943,22 @@ def account_row(r):
 
 
 # ---------------- 账号管理 API（需 account.manage 权限）----------------
+def _accounts_sql():
+    """非 admin 账号的管理员看不到内置超管 admin 账号。"""
+    return ('SELECT * FROM users WHERE username != "admin" ORDER BY id'
+            if not is_super_admin() else 'SELECT * FROM users ORDER BY id')
+
+
+def _can_touch_account(row):
+    """禁止其他管理员查看/操作内置超管 admin 账号。"""
+    return not (row and row['username'] == 'admin' and not is_super_admin())
+
+
 @app.route('/api/accounts')
 @perm_required('account.manage')
 def api_accounts():
     return jsonify(ok=True, accounts=[account_row(r) for r in
-                              qall('SELECT * FROM users ORDER BY id')],
+                              qall(_accounts_sql())],
                    roles=role_options(), permissions=PERMISSIONS)
 
 
@@ -980,7 +997,7 @@ def api_account_add():
 def api_account_save(uid):
     f = request.form if request.form else (request.json or {})
     r = q1('SELECT * FROM users WHERE id=?', (uid,))
-    if not r:
+    if not r or not _can_touch_account(r):
         return jsonify(ok=False, msg='账号不存在')
     # 保护内置超管账号 admin：不可改角色、不可停用
     if r['username'] == 'admin':
@@ -1011,7 +1028,7 @@ def api_account_save(uid):
 @perm_required('account.manage')
 def api_account_reset_pwd(uid):
     r = q1('SELECT * FROM users WHERE id=?', (uid,))
-    if not r:
+    if not r or not _can_touch_account(r):
         return jsonify(ok=False, msg='账号不存在')
     f = request.form if request.form else (request.json or {})
     pwd = f.get('password') or DEFAULT_RESET_PWD
@@ -1026,7 +1043,7 @@ def api_account_reset_pwd(uid):
 @perm_required('account.manage')
 def api_account_delete(uid):
     r = q1('SELECT * FROM users WHERE id=?', (uid,))
-    if not r:
+    if not r or not _can_touch_account(r):
         return jsonify(ok=False, msg='账号不存在')
     if r['username'] == 'admin' or uid == session.get('uid'):
         return jsonify(ok=False, msg='不能删除内置超管或当前登录账号')
@@ -1990,7 +2007,7 @@ document.querySelectorAll('nav a').forEach(function(a){
 @app.route('/accounts')
 @perm_required('account.manage')
 def web_accounts():
-    accounts = [account_row(r) for r in qall('SELECT * FROM users ORDER BY id')]
+    accounts = [account_row(r) for r in qall(_accounts_sql())]
     roles = role_options()
     perms = [{'id': p, 'label': lab} for p, lab in PERMISSIONS]
     body_tpl = """
@@ -2319,9 +2336,6 @@ def start_http(port=DEFAULT_PORT):
         th.start()
         _http_state['server'] = srv
         _http_state['thread'] = th
-        print('[服务] 已启动：http://0.0.0.0:%d（端口 %d）' % (port, port))
-        print('[服务] 网页管理后台：http://<本机IP>:%d/   默认管理员 admin / 111111' % port)
-        print('[服务] 报修端接口：/api/connect /scopes /api/help /poll/<mac>')
         return True, '服务已启动（端口 %d）' % port
     except Exception as e:
         return False, '启动失败：%s' % e
@@ -2355,7 +2369,4 @@ if __name__ == '__main__':
         except ValueError:
             pass
     threading.Thread(target=auto_archive_loop, daemon=True).start()
-    print('工单报修系统服务端已启动：http://0.0.0.0:%d' % port)
-    print('网页管理后台：http://<本机IP>:%d/   默认管理员 admin / 111111' % port)
-    print('help.exe 接口：/api/connect /scopes /api/help /poll/<mac>')
     app.run(host='0.0.0.0', port=port, threaded=True)

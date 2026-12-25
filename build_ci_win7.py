@@ -60,6 +60,7 @@ run(PYI + SEARCH_PATH + [
     '--hidden-import', 'PySimpleGUI',
     '--hidden-import', 'peewee',
     '--hidden-import', 'PIL',
+    '--hidden-import', 'telnet_srv',
     'help.py',
 ], repair_dir)
 collect('cailaixiu', 'bdhelp_win7', 'bdhelp_win7')
