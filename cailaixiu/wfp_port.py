@@ -271,31 +271,30 @@ def block_port(port, direction='both', proto='any'):
 
 def unblock_port(port=None, direction=None, proto=None):
     """解封。不传 port 则解封本模块全部规则；传 port 可按方向/协议精确解封。
-    direction/proto 传 'all' 或 None 表示不限。"""
-    if direction == 'all':
+    direction: 'in'/'out' 精确匹配；'both'/'all'/None 表示不限方向。
+    proto: 'tcp'/'udp' 精确匹配；'any'/'all'/None 表示不限协议。"""
+    if direction in ('all', 'both', '', None):
         direction = None
-    if proto == 'all':
+    if proto in ('all', 'any', '', None):
         proto = None
     ctx, err = _open()
     if err:
         return False, err
     try:
         dll, h = ctx
-        # 枚举本模块筛选器，按 displayData.name 精确匹配要删除的 key
+        # 先枚举收集要删除的 filterKey，再退出枚举并逐个删除，避免边枚举边删除
         enum_h = ctypes.c_void_p()
         rc = dll.FwpmFilterCreateEnumHandle0(h, None, ctypes.byref(enum_h))
         if rc != 0:
             return False, '枚举筛选器失败(0x%x)' % rc
-        removed = 0
+        keys = []
         try:
             while True:
                 # FwpmFilterEnum0 输出 FWPM_FILTER0***：entries 应为 FWPM_FILTER0**
                 entries = ctypes.POINTER(ctypes.POINTER(FWPM_FILTER0))()
                 cnt = ctypes.c_uint32()
                 rc = dll.FwpmFilterEnum0(h, enum_h, 100, ctypes.byref(entries), ctypes.byref(cnt))
-                if rc != 0:
-                    break
-                if cnt.value == 0:
+                if rc != 0 or cnt.value == 0:
                     break
                 for i in range(cnt.value):
                     f = entries[i].contents
@@ -313,15 +312,27 @@ def unblock_port(port=None, direction=None, proto=None):
                         continue
                     if proto is not None and pr_s != proto:
                         continue
-                    key = f.filterKey
-                    if dll.FwpmFilterDeleteByKey0(h, ctypes.byref(key)) == 0:
-                        removed += 1
+                    keys.append((f.filterKey, _det_guid(tag)))
                 dll.FwpmFreeMemory0(ctypes.cast(ctypes.byref(entries), ctypes.c_void_p))
                 if cnt.value < 100:
                     break
         finally:
             dll.FwpmFilterDestroyEnumHandle0(h, enum_h)
-        return True, '已解封 %d 条筛选器' % removed
+        removed = 0
+        last_err = 0
+        for key, det_key in keys:
+            rc = dll.FwpmFilterDeleteByKey0(h, ctypes.byref(key))
+            if rc != 0:
+                rc = dll.FwpmFilterDeleteByKey0(h, ctypes.byref(det_key))
+            if rc == 0:
+                removed += 1
+            else:
+                last_err = rc
+        if removed:
+            return True, '已解封 %d 条筛选器' % removed
+        if last_err:
+            return False, '解封失败(0x%x)' % last_err
+        return True, '已解封 0 条筛选器（无匹配规则）'
     finally:
         _close(ctx)
 
