@@ -157,7 +157,8 @@ def _load_api():
     dll.FwpmFilterEnum0.restype = c_uint32
     dll.FwpmFilterDestroyEnumHandle0.argtypes = [c_void_p, c_void_p]
     dll.FwpmFilterDestroyEnumHandle0.restype = c_uint32
-    dll.FwpmFreeMemory0.argtypes = [ctypes.POINTER(c_void_p)]
+    # 形参是 void**，ctypes 侧统一按 c_void_p 传入 byref(entries) 的地址
+    dll.FwpmFreeMemory0.argtypes = [c_void_p]
     dll.FwpmFreeMemory0.restype = None
     return dll
 
@@ -315,7 +316,7 @@ def unblock_port(port=None, direction=None, proto=None):
                     key = f.filterKey
                     if dll.FwpmFilterDeleteByKey0(h, ctypes.byref(key)) == 0:
                         removed += 1
-                dll.FwpmFreeMemory0(ctypes.byref(entries))
+                dll.FwpmFreeMemory0(ctypes.cast(ctypes.byref(entries), ctypes.c_void_p))
                 if cnt.value < 100:
                     break
         finally:
@@ -358,7 +359,7 @@ def list_rules():
                         seen.add((int(p_s), d_s, pr_s))
                     except ValueError:
                         pass
-                dll.FwpmFreeMemory0(ctypes.byref(entries))
+                dll.FwpmFreeMemory0(ctypes.cast(ctypes.byref(entries), ctypes.c_void_p))
                 if cnt.value < 100:
                     break
         finally:
