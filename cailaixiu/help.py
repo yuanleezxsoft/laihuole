@@ -241,6 +241,12 @@ local_ip = get_local_ip()
 #         PowerShell 给注册表键加"拒绝写入"ACL（Windows 自带，无第三方依赖）。
 # ================================================================
 USB_SERVICE_KEY = r'SYSTEM\CurrentControlSet\Services\USBSTOR'
+# Win8.1/10/11 上支持 UASP 的 USB3.0 U 盘由 UASPStor 驱动处理，不经过 USBSTOR；
+# 只禁 USBSTOR 会导致 Win11 上 U 盘仍可用，必须两个驱动一并禁用。
+USB_SERVICE_KEYS = (
+  ('USBSTOR', USB_SERVICE_KEY),
+  ('UASPStor', r'SYSTEM\CurrentControlSet\Services\UASPStor'),
+)
 def _usb_state_file():
   """U 盘期望状态存到隐蔽位置：Windows 放用户目录隐藏文件夹，不出现在程序目录。"""
   try:
@@ -301,15 +307,40 @@ def _usb_write_target(start):
   except Exception:
     pass
 
-def _usb_reg_get():
-  """读取当前 USBSTOR Start 值。Linux/无 winreg 时返回 None（本地测试用影子状态）。"""
+def _usb_existing_services():
+  """返回本机实际存在的 USB 存储驱动服务（Win7 无 UASPStor，跳过以免新建多余键）。"""
   try:
     import winreg
-    k = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, USB_SERVICE_KEY,
-                       0, winreg.KEY_READ)
-    v, _ = winreg.QueryValueEx(k, 'Start')
-    winreg.CloseKey(k)
-    return int(v)
+  except Exception:
+    return list(USB_SERVICE_KEYS)
+  out = []
+  for svc, key in USB_SERVICE_KEYS:
+    try:
+      k = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key, 0, winreg.KEY_READ)
+      winreg.CloseKey(k)
+      out.append((svc, key))
+    except FileNotFoundError:
+      pass
+    except Exception:
+      out.append((svc, key))
+  return out or list(USB_SERVICE_KEYS[:1])
+
+def _usb_reg_get():
+  """读取当前各 USB 存储驱动的 Start 值，返回元组；非 Windows 返回 None（影子状态）。"""
+  if os.name != 'nt':
+    return None
+  try:
+    import winreg
+    vals = []
+    for svc, key in _usb_existing_services():
+      try:
+        k = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key, 0, winreg.KEY_READ)
+        v, _ = winreg.QueryValueEx(k, 'Start')
+        winreg.CloseKey(k)
+        vals.append(int(v))
+      except Exception:
+        vals.append(None)
+    return tuple(vals) if vals else None
   except Exception:
     return None
 
@@ -326,9 +357,42 @@ def _usb_priv_label():
     ver = ''
   return admin + ' ' + ver
 
+def _usb_svc_set(svc, key, start):
+  """对单个 USB 存储驱动服务写 Start 值（4=禁用，3=恢复）。
+  每方法尝试 sc.exe → reg.exe → winreg，返回 (ok, detail)。"""
+  results = []
+  scval = 'disabled' if start == 4 else 'demand'
+  try:
+    r = subprocess.run(['sc', 'config', svc, 'start=', scval],
+                       capture_output=True, text=True, timeout=15)
+    if r.returncode == 0:
+      return True, 'sc(%s)' % svc
+    results.append('sc:' + (r.stderr or r.stdout or ('rc=%s' % r.returncode)).strip()[:40])
+  except Exception as e:
+    results.append('sc异常:' + str(e)[:30])
+  try:
+    r = subprocess.run(['reg', 'add', r'HKLM\\' + key,
+                        '/v', 'Start', '/t', 'REG_DWORD', '/d', str(start), '/f'],
+                       capture_output=True, text=True, timeout=15)
+    if r.returncode == 0:
+      return True, 'reg(%s)' % svc
+    results.append('reg:' + (r.stderr or r.stdout or ('rc=%s' % r.returncode)).strip()[:40])
+  except Exception as e:
+    results.append('reg异常:' + str(e)[:30])
+  try:
+    import winreg
+    k = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key, 0, winreg.KEY_SET_VALUE)
+    winreg.SetValueEx(k, 'Start', 0, winreg.REG_DWORD, start)
+    winreg.CloseKey(k)
+    return True, 'winreg(%s)' % svc
+  except Exception as e:
+    results.append('winreg:' + str(e)[:50])
+  return False, ' | '.join(results)
+
 def _usb_reg_set(start):
-  """写 USBSTOR Start 值（4=禁用，3=恢复）。多方法兜底：sc.exe → reg.exe → winreg。
-  返回 (ok, detail)，detail 含实际成功方式或每种失败原因，便于回报到管理端定位。"""
+  """写全部存在的 USB 存储驱动（USBSTOR + UASPStor）的 Start 值。
+  4=禁用，3=恢复；Win11 的 UASP U 盘走 UASPStor，必须一并处理。
+  返回 (ok, detail)，detail 含实际成功方式或每种失败原因。"""
   start = int(start)
   if os.name != 'nt':
     # 本地测试：把值写进影子文件，_usb_reg_get 从影子文件读
@@ -338,54 +402,45 @@ def _usb_reg_set(start):
       return True, '模拟写入成功（非 Windows 环境）'
     except Exception as e:
       return False, '模拟写入失败：%s' % e
-  results = []
-  # 方法1：sc.exe 配置服务（USBSTOR 是服务，SCM 对服务键权限处理最规范）
-  try:
-    scval = 'disabled' if start == 4 else 'demand'
-    r = subprocess.run(['sc', 'config', 'USBSTOR', 'start=', scval],
-                       capture_output=True, text=True, timeout=15)
-    if r.returncode == 0:
-      return True, 'sc成功(Start=%d)' % start
-    results.append('sc:' + (r.stderr or r.stdout or ('rc=%s' % r.returncode)).strip()[:40])
-  except Exception as e:
-    results.append('sc异常:' + str(e)[:30])
-  # 方法2：reg.exe 直接写值
-  try:
-    r = subprocess.run(['reg', 'add', r'HKLM\SYSTEM\CurrentControlSet\Services\USBSTOR',
-                        '/v', 'Start', '/t', 'REG_DWORD', '/d', str(start), '/f'],
-                       capture_output=True, text=True, timeout=15)
-    if r.returncode == 0:
-      return True, 'reg成功(Start=%d)' % start
-    results.append('reg:' + (r.stderr or r.stdout or ('rc=%s' % r.returncode)).strip()[:40])
-  except Exception as e:
-    results.append('reg异常:' + str(e)[:30])
-  # 方法3：winreg API
-  try:
-    import winreg
-    k = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, USB_SERVICE_KEY,
-                       0, winreg.KEY_SET_VALUE)
-    winreg.SetValueEx(k, 'Start', 0, winreg.REG_DWORD, start)
-    winreg.CloseKey(k)
-    return True, 'winreg成功(Start=%d)' % start
-  except Exception as e:
-    results.append('winreg:' + str(e)[:50])
-  # 方法4（终极兜底）：以管理员身份拉起 reg.exe 写入。
-  # 即便报修端主进程是普通权限，这里弹一次 UAC，用户点“是”后由提权的 reg 写入，
-  # 从根上绕开「主进程启动提权失败」导致的权限不足。会弹一次 UAC 属正常现象。
-  try:
-    ps = ("$a='add HKLM\\SYSTEM\\CurrentControlSet\\Services\\USBSTOR /v Start "
-          "/t REG_DWORD /d %d /f'; "
-          "$p=Start-Process reg.exe -ArgumentList $a -Verb RunAs -Wait -PassThru; "
-          "if($p){exit $p.ExitCode}else{exit 99}" % start)
-    r = subprocess.run(['powershell', '-NoProfile', '-NonInteractive',
-                        '-ExecutionPolicy', 'Bypass', '-Command', ps],
-                       capture_output=True, text=True, timeout=60)
-    if r.returncode == 0:
-      return True, 'UAC提权写成功(Start=%d)' % start
-    results.append('UAC提权:' + (r.stderr or r.stdout or ('rc=%s' % r.returncode)).strip()[:40])
-  except Exception as e:
-    results.append('UAC提权异常:' + str(e)[:30])
-  return False, '[%s] %s' % (_usb_priv_label(), ' | '.join(results))
+  svcs = _usb_existing_services()
+  ok_details = []
+  failed = []
+  for svc, key in svcs:
+    ok, detail = _usb_svc_set(svc, key, start)
+    if ok:
+      ok_details.append(detail)
+    else:
+      failed.append((svc, key, detail))
+  # 终极兜底：主进程无权限时，以管理员身份拉起 reg.exe 对失败服务逐个写入（弹一次 UAC）
+  if failed:
+    cmd = []
+    for svc, key, _d in failed:
+      cmd.append("$a='add HKLM\\%s /v Start /t REG_DWORD /d %d /f'; "
+                 "$p=Start-Process reg.exe -ArgumentList $a -Verb RunAs -Wait -PassThru; "
+                 "if(!$p -or $p.ExitCode -ne 0){exit 99}" % (key, start))
+    try:
+      r = subprocess.run(['powershell', '-NoProfile', '-NonInteractive',
+                          '-ExecutionPolicy', 'Bypass', '-Command', '; '.join(cmd)],
+                         capture_output=True, text=True, timeout=90)
+      if r.returncode == 0:
+        ok_details.append('UAC提权(%s)' % ','.join(x[0] for x in failed))
+        failed = []
+      else:
+        extra = (r.stderr or r.stdout or ('rc=%s' % r.returncode)).strip()[:40]
+        failed = [(s, k, d + ' | UAC:' + extra) for s, k, d in failed]
+    except Exception as e:
+      failed = [(s, k, d + ' | UAC异常:' + str(e)[:30]) for s, k, d in failed]
+  if failed:
+    return False, '[%s] %s' % (_usb_priv_label(),
+                               ' | '.join('%s:%s' % (s, d) for s, _k, d in failed))
+  # 禁用时尝试立即停止已加载的驱动（对已插入的 U 盘生效；停不掉则下次插拔生效）
+  if start == 4:
+    for svc, _key in svcs:
+      try:
+        subprocess.run(['net', 'stop', svc], capture_output=True, text=True, timeout=10)
+      except Exception:
+        pass
+  return True, 'Start=%d（%s）' % (start, ', '.join(ok_details))
 
 def _usb_acl_clean():
   """强力清理 USBSTOR 键上的历史 Deny ACL（旧版曾加"拒绝 Users 写入+改权限"，
@@ -396,42 +451,45 @@ def _usb_acl_clean():
     return True, 'skip'
   ps = r'''
 $ErrorActionPreference='SilentlyContinue'
-$sub='SYSTEM\CurrentControlSet\Services\USBSTOR'
-$p='HKLM:\'+$sub
-# 1) 尽力取得所有权（提权管理员令牌含 SeTakeOwnershipPrivilege）
-try{
-  $k=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey(
-    $sub,[Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,
-    [System.Security.AccessControl.RegistryRights]::TakeOwnership)
-  if($k){
-    $sd=$k.GetSecurityDescriptor([System.Security.AccessControl.AccessControlSections]::Owner)
-    $sd.SetOwner([System.Security.Principal.NTAccount]'Administrators')
-    $k.SetSecurityDescriptor($sd,[System.Security.AccessControl.AccessControlSections]::Owner)
-    $k.Close()
-  }
-}catch{}
-# 2) 移除所有 Deny ACE，并确保管理员/SYSTEM 完全控制
-try{
-  $acl=Get-Acl -LiteralPath $p
-  foreach($r in @($acl.Access)){
-    if($r.AccessControlType -eq 'Deny'){
-      try{ $acl.RemoveAccessRuleSpecific($r) }catch{}
+$subs=@('SYSTEM\CurrentControlSet\Services\USBSTOR','SYSTEM\CurrentControlSet\Services\UASPStor')
+foreach($sub in $subs){
+  $p='HKLM:\'+$sub
+  if(-not (Test-Path -LiteralPath $p)){ continue }
+  # 1) 尽力取得所有权（提权管理员令牌含 SeTakeOwnershipPrivilege）
+  try{
+    $k=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey(
+      $sub,[Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,
+      [System.Security.AccessControl.RegistryRights]::TakeOwnership)
+    if($k){
+      $sd=$k.GetSecurityDescriptor([System.Security.AccessControl.AccessControlSections]::Owner)
+      $sd.SetOwner([System.Security.Principal.NTAccount]'Administrators')
+      $k.SetSecurityDescriptor($sd,[System.Security.AccessControl.AccessControlSections]::Owner)
+      $k.Close()
     }
-  }
-  foreach($id in @('BUILTIN\Administrators','NT AUTHORITY\SYSTEM')){
-    try{
-      $rule=New-Object System.Security.AccessControl.RegistryAccessRule($id,'FullControl','Allow')
-      $acl.SetAccessRule($rule)
-    }catch{}
-  }
-  Set-Acl -LiteralPath $p -AclObject $acl
-}catch{}
-# 3) 回报当前是否仍存在 Deny
-try{
-  $acl=Get-Acl -LiteralPath $p
-  $deny=@($acl.Access | Where-Object { $_.AccessControlType -eq 'Deny' }).Count
-  if($deny -gt 0){ 'DENY_LEFT:'+$deny; exit 1 }
-}catch{}
+  }catch{}
+  # 2) 移除所有 Deny ACE，并确保管理员/SYSTEM 完全控制
+  try{
+    $acl=Get-Acl -LiteralPath $p
+    foreach($r in @($acl.Access)){
+      if($r.AccessControlType -eq 'Deny'){
+        try{ $acl.RemoveAccessRuleSpecific($r) }catch{}
+      }
+    }
+    foreach($id in @('BUILTIN\Administrators','NT AUTHORITY\SYSTEM')){
+      try{
+        $rule=New-Object System.Security.AccessControl.RegistryAccessRule($id,'FullControl','Allow')
+        $acl.SetAccessRule($rule)
+      }catch{}
+    }
+    Set-Acl -LiteralPath $p -AclObject $acl
+  }catch{}
+  # 3) 回报当前是否仍存在 Deny
+  try{
+    $acl=Get-Acl -LiteralPath $p
+    $deny=@($acl.Access | Where-Object { $_.AccessControlType -eq 'Deny' }).Count
+    if($deny -gt 0){ 'DENY_LEFT:'+$deny; exit 1 }
+  }catch{}
+}
 'OK'
 '''
   try:
@@ -477,10 +535,10 @@ def usb_guard_loop(host, mac):
         if cur is None and os.name != 'nt':
           try:
             with open(USB_TARGET_FILE + '.shadow', encoding='utf-8') as f:
-              cur = int(json.load(f).get('start'))
+              cur = (int(json.load(f).get('start')),)
           except Exception:
             cur = None
-        if cur is not None and int(cur) != int(target):
+        if cur is not None and any(x is None or int(x) != int(target) for x in cur):
           # 回写前清理历史 Deny ACL，避免注册表被旧版规则锁死
           if int(target) == 3 and os.name == 'nt':
             _usb_acl_clean()
