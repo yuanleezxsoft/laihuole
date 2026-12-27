@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """报修端内置 WFP 端口流量封禁模块（纯标准库，兼容 Win7 / Python 3.8）。
 
-通过 Windows Filtering Platform (fwpmu.dll) 直接向基础筛选引擎 (BFE) 添加
+通过 Windows Filtering Platform (Fwpuclnt.dll) 直接向基础筛选引擎 (BFE) 添加
 FWP_ACTION_BLOCK 筛选器，按本地端口 + 方向（入站/出站）+ 协议阻断网络流量。
 - 筛选器不在「Windows Defender 防火墙」规则界面显示（WFP 是更底层的前端，
   防火墙 GUI 只显示它自己管理的规则）。
@@ -126,11 +126,14 @@ G_PROVIDER = _g(str(GUID_PROVIDER))
 
 
 def _load_api():
+    global _LOAD_ERR
     if os.name != 'nt':
         return None
     try:
-        dll = ctypes.WinDLL('fwpmu.dll')
-    except Exception:
+        # WFP 用户态管理 API 均在 Fwpuclnt.dll（头文件 fwpmu.h，库 Fwpuclnt.lib）
+        dll = ctypes.WinDLL('Fwpuclnt.dll')
+    except Exception as e:
+        _LOAD_ERR = str(e)
         return None
     c_void_p = ctypes.c_void_p
     c_uint32 = ctypes.c_uint32
@@ -160,6 +163,7 @@ def _load_api():
 
 
 _API = None
+_LOAD_ERR = ''
 
 
 def _api():
@@ -172,7 +176,7 @@ def _api():
 def _open():
     dll = _api()
     if dll is None:
-        return None, '当前系统不支持 WFP'
+        return None, ('WFP 加载失败：%s' % _LOAD_ERR) if _LOAD_ERR else '当前系统不支持 WFP'
     h = ctypes.c_void_p()
     rc = dll.FwpmEngineOpen0(None, RPC_C_AUTHN_WINNT, None, None, ctypes.byref(h))
     if rc != 0:
