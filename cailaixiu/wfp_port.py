@@ -18,7 +18,7 @@ import uuid
 
 # ---------------- 常量（Windows SDK fwpmu.h / fwptypes.h 精确值）----------------
 RPC_C_AUTHN_WINNT = 10
-FWPM_FILTER_FLAG_PERSISTENT = 0x00000002
+FWPM_FILTER_FLAG_PERSISTENT = 0x00000001  # SDK fwpmtypes.h（0x00000002 是 BOOTTIME）
 FWP_ACTION_BLOCK = 0x00000001 | 0x00001000   # 0x1001
 FWP_MATCH_EQUAL = 0
 FWP_EMPTY = 0
