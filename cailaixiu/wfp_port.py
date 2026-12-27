@@ -155,8 +155,8 @@ def _load_api():
                                     ctypes.POINTER(ctypes.POINTER(ctypes.POINTER(FWPM_FILTER0))),
                                     ctypes.POINTER(c_uint32)]
     dll.FwpmFilterEnum0.restype = c_uint32
-    dll.FwpmEnumClose0.argtypes = [c_void_p]
-    dll.FwpmEnumClose0.restype = c_uint32
+    dll.FwpmFilterDestroyEnumHandle0.argtypes = [c_void_p, c_void_p]
+    dll.FwpmFilterDestroyEnumHandle0.restype = c_uint32
     dll.FwpmFreeMemory0.argtypes = [ctypes.POINTER(c_void_p)]
     dll.FwpmFreeMemory0.restype = None
     return dll
@@ -319,7 +319,7 @@ def unblock_port(port=None, direction=None, proto=None):
                 if cnt.value < 100:
                     break
         finally:
-            dll.FwpmEnumClose0(enum_h)
+            dll.FwpmFilterDestroyEnumHandle0(h, enum_h)
         return True, '已解封 %d 条筛选器' % removed
     finally:
         _close(ctx)
@@ -362,7 +362,7 @@ def list_rules():
                 if cnt.value < 100:
                     break
         finally:
-            dll.FwpmEnumClose0(enum_h)
+            dll.FwpmFilterDestroyEnumHandle0(h, enum_h)
         rules = [{'port': p, 'direction': d, 'proto': pr} for p, d, pr in sorted(seen)]
         return True, rules
     finally:
