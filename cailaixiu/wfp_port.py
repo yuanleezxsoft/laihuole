@@ -33,8 +33,8 @@ IPPROTO_UDP = 17
 
 # 本模块筛选器统一标识，便于精确枚举/解封，避免误伤其他规则
 PROVIDER_NAME = 'YuanLi Port Guard'
-DISPLAY_PREFIX = 'YL-PORT-'
-DISPLAY_PREFIX_IP = 'YL-IP-'   # IP 封禁规则单独前缀，与端口规则互不干扰
+DISPLAY_PREFIX = 'CN-PORT-'
+DISPLAY_PREFIX_IP = 'CN-IP-'   # IP 封禁规则单独前缀，与端口规则互不干扰
 GUID_PROVIDER = uuid.UUID('D8F2A1C4-6B3E-4A7D-9C51-2E4B8F0A6D13')
 
 
