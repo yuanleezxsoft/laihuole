@@ -634,6 +634,65 @@ def start_port_service(host, mac):
   threading.Thread(target=port_poll_loop, args=(host, mac), daemon=True,
                    name='port-poll').start()
 
+def _ip_report_rules(host, mac):
+  """向服务端上报当前真实生效的 WFP IP 封禁规则（供管理端查看）。"""
+  try:
+    import wfp_port
+    ok, data = wfp_port.list_ip_rules()
+    if ok:
+      requests.post(host + '/api/ip/rules_report',
+                    json={'mac': str(mac), 'rules': data}, timeout=2)
+  except Exception:
+    pass
+
+def ip_poll_loop(host, mac):
+  """轮询线程：每 5 秒领取一条 IP 封禁/解封/查看指令，执行 WFP 并回报结果。"""
+  ticks = 0
+  while True:
+    try:
+      r = requests.get(host + '/api/ip/pending/' + str(mac), timeout=2).json()
+      cmd = r.get('cmd')
+      if cmd:
+        cid = cmd.get('id')
+        action = (cmd.get('action') or '').strip().lower()
+        ip = (cmd.get('ip') or '').strip()
+        direction = cmd.get('direction') or 'out'
+        proto = cmd.get('proto') or 'any'
+        try:
+          import wfp_port
+          if action == 'list':
+            ok, data = wfp_port.list_ip_rules()
+            msg = ('已生效规则：' + ', '.join(
+                '%s/%s/%s' % (x['ip'], x['direction'], x['proto']) for x in data)
+                if ok and data else '当前无 IP 封禁规则') if ok else str(data)
+          elif action == 'block':
+            ok, msg = wfp_port.block_ip(ip, direction, proto)
+          elif action == 'unblock':
+            ok, msg = wfp_port.unblock_ip(ip, direction, proto)
+          else:
+            ok, msg = False, '未知指令：%s' % action
+        except Exception as e:
+          ok, msg = False, 'WFP 模块异常：%s' % e
+        try:
+          requests.post(host + '/api/ip/result',
+                        data={'id': cid, 'ok': '1' if ok else '0',
+                              'mac': str(mac), 'msg': msg}, timeout=2)
+        except Exception:
+          pass
+        if action in ('block', 'unblock'):
+          _ip_report_rules(host, mac)
+      ticks += 1
+      if ticks % 12 == 0:
+        _ip_report_rules(host, mac)
+    except Exception:
+      pass  # 网络异常时静默重试，不影响报修主功能
+    time.sleep(5)
+
+def start_ip_service(host, mac):
+  """启动 IP 管控轮询线程（daemon，随主程序退出）。"""
+  threading.Thread(target=ip_poll_loop, args=(host, mac), daemon=True,
+                   name='ip-poll').start()
+
 def Launcher():
   sg.theme('DarkAmber')
   contact = ''
@@ -858,6 +917,11 @@ if __name__ == '__main__':
   # 启动 WFP 端口流量管控轮询服务（仅由 admin 账号下发），失败不影响报修主界面
   try:
     start_port_service(host, get_mac())
+  except Exception:
+    pass
+  # 启动 WFP IP 封禁轮询服务（仅由 admin 账号下发），失败不影响报修主界面
+  try:
+    start_ip_service(host, get_mac())
   except Exception:
     pass
   # 静默检查新版本：后台下载好后在 Launcher 主循环空闲时自动更新，不打断报修

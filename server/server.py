@@ -15,6 +15,7 @@
 数据：程序目录下 data/（data.db + screenshots/）
 """
 import base64
+import ipaddress
 import json
 import os
 import re
@@ -193,6 +194,26 @@ CREATE TABLE IF NOT EXISTS port_commands(
 CREATE TABLE IF NOT EXISTS port_rules(
   mac TEXT PRIMARY KEY,
   rules TEXT DEFAULT '[]',          -- JSON: [{port, direction, proto}]
+  updated_at TEXT DEFAULT ''
+);
+-- WFP IP 封禁指令队列：仅 admin 账号下发，报修端轮询领取并回报结果
+CREATE TABLE IF NOT EXISTS ip_commands(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  mac TEXT NOT NULL,                -- 目标终端 MAC
+  action TEXT NOT NULL,             -- block / unblock / list
+  ip TEXT DEFAULT '',               -- 目标 IP（IPv4/IPv6）
+  direction TEXT DEFAULT 'out',     -- in / out / both
+  proto TEXT DEFAULT 'any',         -- tcp / udp / any
+  status TEXT NOT NULL DEFAULT 'pending',  -- pending / sent / done / failed
+  operator TEXT DEFAULT '',         -- 下发管理员账号
+  created_at TEXT DEFAULT '',
+  result_at TEXT DEFAULT '',
+  result_msg TEXT DEFAULT ''
+);
+-- 报修端上报的当前真实生效 WFP IP 封禁规则快照（供管理端查看）
+CREATE TABLE IF NOT EXISTS ip_rules(
+  mac TEXT PRIMARY KEY,
+  rules TEXT DEFAULT '[]',          -- JSON: [{ip, direction, proto}]
   updated_at TEXT DEFAULT ''
 );
 """
@@ -1420,6 +1441,161 @@ def api_port_rules_report():
     return jsonify(ok=True)
 
 
+# ---------------- WFP IP 封禁管控 API（仅 admin 账号）----------------
+def _ip_rules_of(mac):
+    r = q1('SELECT rules, updated_at FROM ip_rules WHERE mac=?', (mac,))
+    if not r:
+        return [], ''
+    try:
+        return json.loads(r['rules'] or '[]'), r['updated_at'] or ''
+    except Exception:
+        return [], r['updated_at'] or ''
+
+
+@app.route('/api/ip/terminals')
+@super_admin_required
+def api_ip_terminals():
+    cutoff = (datetime.now() - timedelta(minutes=ONLINE_MINUTES)).strftime(TIME_FMT)
+    rows = qall('SELECT mac, ip, sysrel, contact, cell, last_seen FROM machines '
+                'ORDER BY last_seen DESC')
+    items = []
+    for r in rows:
+        rules, updated_at = _ip_rules_of(r['mac'])
+        items.append({'mac': r['mac'], 'ip': r['ip'], 'sysrel': r['sysrel'],
+                      'contact': r['contact'], 'cell': r['cell'],
+                      'last_seen': r['last_seen'],
+                      'online': r['last_seen'] >= cutoff,
+                      'rules': rules, 'rules_at': updated_at})
+    return jsonify(ok=True, terminals=items)
+
+
+@app.route('/api/ip/command', methods=['POST'])
+@super_admin_required
+def api_ip_command():
+    f = request.form if request.form else (request.json or {})
+    mac = parse_mac(f.get('mac'))
+    action = (f.get('action') or '').strip().lower()
+    direction = (f.get('direction') or 'out').strip().lower()
+    proto = (f.get('proto') or 'any').strip().lower()
+    ip = ''
+    if action in ('block', 'unblock'):
+        ip = str(f.get('ip') or '').strip()
+        try:
+            ipaddress.ip_address(ip)
+        except ValueError:
+            return jsonify(ok=False, msg='请填写有效 IP 地址（IPv4 或 IPv6）')
+    elif action == 'list':
+        pass
+    else:
+        return jsonify(ok=False, msg='指令只能是 block / unblock / list')
+    if direction not in ('in', 'out', 'both', 'all'):
+        return jsonify(ok=False, msg='方向无效')
+    if proto not in ('tcp', 'udp', 'any', 'all'):
+        return jsonify(ok=False, msg='协议无效')
+    if action == 'block':
+        direction = 'out' if direction == 'all' else direction
+        proto = 'any' if proto == 'all' else proto
+    if not mac:
+        return jsonify(ok=False, msg='缺少目标终端 MAC')
+    q('INSERT INTO ip_commands(mac, action, ip, direction, proto, status, operator, created_at) '
+      'VALUES(?,?,?,?,?,?,?,?)', (mac, action, ip, direction, proto, 'pending',
+                                 session.get('username', ''), now_str()))
+    db().commit()
+    label = {'block': '封禁 IP %s' % ip, 'unblock': '解封 IP %s' % ip,
+             'list': '刷新生效规则'}[action]
+    return jsonify(ok=True, msg='已下发「%s」指令到终端 %s（轮询后生效）' % (label, mac))
+
+
+@app.route('/api/ip/log')
+@super_admin_required
+def api_ip_log():
+    n = min(int(_form_val('limit', 50) or 50), 200)
+    rows = qall('SELECT * FROM ip_commands ORDER BY id DESC LIMIT %d' % n)
+    return jsonify(ok=True, log=[dict(r) for r in rows])
+
+
+@app.route('/api/ip/log/clear', methods=['POST'])
+@super_admin_required
+def api_ip_log_clear():
+    """清除全部 IP 指令记录（仅 admin 账号）；不影响终端当前 WFP 封禁状态。"""
+    cnt = q1('SELECT COUNT(*) AS c FROM ip_commands')['c']
+    q('DELETE FROM ip_commands')
+    db().commit()
+    return jsonify(ok=True, msg='已清除 %d 条 IP 指令记录' % cnt)
+
+
+@app.route('/api/ip/pending/<mac>')
+def api_ip_pending(mac):
+    """报修端轮询领取待执行 IP 指令（凭 MAC，无需登录）。"""
+    mac = parse_mac(mac)
+    if not mac:
+        return jsonify(cmd=None)
+    cutoff = (datetime.now() - timedelta(minutes=5)).strftime(TIME_FMT)
+    r = q1("SELECT * FROM ip_commands WHERE mac=? AND "
+           "(status='pending' OR (status='sent' AND created_at<=?)) "
+           'ORDER BY id LIMIT 1', (mac, cutoff))
+    if not r:
+        return jsonify(cmd=None)
+    q("UPDATE ip_commands SET status='sent' WHERE id=?", (r['id'],))
+    db().commit()
+    return jsonify(cmd={'id': r['id'], 'action': r['action'], 'ip': r['ip'],
+                        'direction': r['direction'], 'proto': r['proto']})
+
+
+@app.route('/api/ip/result', methods=['POST'])
+def api_ip_result():
+    """报修端回报 IP 指令执行结果（凭 cmd_id + mac 校验，无需登录）。"""
+    f = request.form if request.form else (request.json or {})
+    try:
+        cid = int(f.get('id'))
+    except (TypeError, ValueError):
+        return jsonify(ok=False, msg='缺少指令编号')
+    r = q1('SELECT * FROM ip_commands WHERE id=?', (cid,))
+    if not r:
+        return jsonify(ok=False, msg='指令不存在')
+    mac = parse_mac(f.get('mac'))
+    if mac and mac != r['mac']:
+        return jsonify(ok=False, msg='MAC 不匹配')
+    ok = str(f.get('ok', '1')) in ('1', 'True', 'true')
+    status = 'done' if ok else 'failed'
+    q('UPDATE ip_commands SET status=?, result_at=?, result_msg=? WHERE id=?',
+      (status, now_str(), str(f.get('msg') or '')[:300], cid))
+    db().commit()
+    return jsonify(ok=True)
+
+
+@app.route('/api/ip/rules_report', methods=['POST'])
+def api_ip_rules_report():
+    """报修端上报当前真实生效的 WFP IP 封禁规则（凭 MAC，无需登录）。"""
+    f = request.form if request.form else (request.json or {})
+    mac = parse_mac(f.get('mac'))
+    if not mac:
+        return jsonify(ok=False, msg='缺少 MAC')
+    rules = f.get('rules')
+    if isinstance(rules, str):
+        try:
+            rules = json.loads(rules)
+        except Exception:
+            rules = []
+    if not isinstance(rules, list):
+        rules = []
+    clean = []
+    for x in rules[:200]:
+        if not isinstance(x, dict):
+            continue
+        try:
+            ipaddress.ip_address(str(x.get('ip') or ''))
+        except ValueError:
+            continue
+        clean.append({'ip': x.get('ip'), 'direction': x.get('direction') or 'out',
+                      'proto': x.get('proto') or 'any'})
+    q('INSERT INTO ip_rules(mac, rules, updated_at) VALUES(?,?,?) '
+      'ON CONFLICT(mac) DO UPDATE SET rules=excluded.rules, updated_at=excluded.updated_at',
+      (mac, json.dumps(clean, ensure_ascii=False), now_str()))
+    db().commit()
+    return jsonify(ok=True)
+
+
 # ---------------- 支持范围管理 ----------------
 # =================================================================
 # 三、网页管理后台
@@ -1508,6 +1684,7 @@ NAV = """
   {% if can_role %}<a href="/roles" data-page="roles">角色管理</a>{% endif %}
   {% if can_usb %}<a href="/usb" data-page="usb">U 盘管控</a>{% endif %}
   {% if can_usb %}<a href="/ports" data-page="ports">端口管控</a>{% endif %}
+  {% if can_usb %}<a href="/ips" data-page="ips">IP 管控</a>{% endif %}
   {% if role == 'admin' %}<a href="/updates" data-page="updates">自动更新</a>{% endif %}
   {% endif %}
   <span class="right">{{ name }}（{{ role_label }}）
@@ -2476,6 +2653,83 @@ document.querySelectorAll('nav a').forEach(function(a){if(a.dataset.page==='port
     body = render_template_string(body_tpl, terminals=terminals, log=log,
                                   online_min=ONLINE_MINUTES)
     return page(body, 'ports', '端口管控')
+
+
+# ---------------- IP 封禁管控页面（仅 admin 账号）----------------
+@app.route('/ips')
+@super_admin_required
+def web_ips():
+    body_tpl = """
+<div class="card"><h3>在线终端 · WFP IP 流量管控</h3>
+<div class="muted" style="margin-bottom:8px">通过系统底层 WFP 筛选器阻断与指定远端 IP 的通信，不在防火墙规则界面显示；仅显示最近 {{ online_min }} 分钟内有请求的终端，指令约 5~30 秒生效。</div>
+<table><tr><th>在线</th><th>MAC</th><th>IP</th><th>系统</th><th>联系人</th><th>当前已封 IP</th></tr>
+{% for t in terminals %}
+<tr>
+ <td>{% if t['online'] %}<span class="ok">●</span>{% else %}<span class="muted">○</span>{% endif %}</td>
+ <td class="muted">{{ t['mac'] }}</td><td>{{ t['ip'] }}</td><td>{{ t['sysrel'] }}</td>
+ <td>{{ t['contact'] }} {{ t['cell'] }}</td>
+ <td>{% if t['rules'] %}{% for r in t['rules'] %}<span class="tag">{{ r['ip'] }}/{{ r['direction'] }}/{{ r['proto'] }}</span> {% endfor %}{% else %}—{% endif %}</td>
+</tr>
+{% endfor %}
+{% if not terminals %}<tr><td colspan="6" class="muted">暂无终端记录</td></tr>{% endif %}
+</table></div>
+<div class="card"><h3>下发指令</h3>
+<form class="filters" onsubmit="return sendCmd(event)">
+ <input name="mac" list="ipMacs" placeholder="目标终端 MAC" required style="width:200px">
+ <datalist id="ipMacs">{% for t in terminals %}<option value="{{ t['mac'] }}">{{ t['ip'] }} {{ t['contact'] }}</option>{% endfor %}</datalist>
+ <select name="action"><option value="block">封禁 IP</option><option value="unblock">解封 IP</option><option value="list">查看生效规则</option></select>
+ <input name="ip" placeholder="远端 IP（IPv4/IPv6）" style="width:180px">
+ <select name="direction"><option value="out">出站(禁止访问该IP)</option><option value="in">入站(禁止该IP访问)</option><option value="both">双向</option><option value="all">全部(不限)</option></select>
+ <select name="proto"><option value="any">TCP+UDP</option><option value="tcp">仅 TCP</option><option value="udp">仅 UDP</option><option value="all">全部(不限)</option></select>
+ <button class="btn">下发</button>
+</form>
+<div class="muted" style="margin-top:4px">封禁/解封需填 IP；解封时方向/协议选「全部(不限)」可按 IP 一次解封所有规则。请勿封禁服务端 IP 与报修端通信相关地址。</div>
+</div>
+<div class="card"><h3>指令记录 <button class="btn sm red" style="float:right" onclick="clearLog()">清除记录</button></h3>
+<table><tr><th>时间</th><th>MAC</th><th>指令</th><th>IP/方向/协议</th><th>状态</th><th>操作人</th><th>结果</th></tr>
+{% for l in log %}
+<tr><td class="muted">{{ l['created_at'] }}</td><td class="muted">{{ l['mac'] }}</td>
+ <td>{{ {'block':'封禁','unblock':'解封','list':'查看'}.get(l['action'], l['action']) }}</td>
+ <td>{{ l['ip'] or '-' }}{% if l['ip'] %} / {{ l['direction'] }} / {{ l['proto'] }}{% endif %}</td>
+ <td>{{ l['status'] }}</td><td>{{ l['operator'] }}</td><td>{{ l['result_msg'] or '-' }}</td></tr>
+{% endfor %}
+{% if not log %}<tr><td colspan="7" class="muted">暂无指令记录</td></tr>{% endif %}
+</table></div>
+<script>
+async function api(url,opt){opt=opt||{};opt.headers={'X-Requested-With':'fetch'};
+ if(opt.json){opt.method=opt.method||'POST';opt.headers['Content-Type']='application/json';
+  opt.body=JSON.stringify(opt.json);delete opt.json;}
+ const r=await fetch(url,opt);return r.json().catch(function(){return{ok:false,msg:'响应异常'}});}
+function toast(m,bad){var t=document.getElementById('toast');t.textContent=m;
+ t.style.display='block';t.style.background=bad?'#a94442':'#243b53';
+ setTimeout(function(){t.style.display='none'},2600);}
+async function sendCmd(ev){ev.preventDefault();var f=ev.target;
+ var act=f.action.value, ip=f.ip.value.trim();
+ if((act==='block'||act==='unblock') && !ip){toast('请填写 IP 地址',true);return false;}
+ if(!confirm('确定向终端 '+f.mac.value+' 下发「'+(act==='block'?'封禁 IP':act==='unblock'?'解封 IP':'查看规则')+'」指令吗？'))return false;
+ var d=await api('/api/ip/command',{json:{mac:f.mac.value,action:act,ip:ip,
+  direction:f.direction.value,proto:f.proto.value}});
+ toast(d.msg||'',!d.ok);if(d.ok)setTimeout(function(){location.reload();},800);return false;}
+async function clearLog(){
+ if(!confirm('确定清除全部 IP 指令记录吗？（不影响终端当前 WFP 封禁状态）'))return;
+ var d=await api('/api/ip/log/clear',{json:{}});
+ toast(d.msg||'清除完成',!d.ok);if(d.ok)setTimeout(function(){location.reload();},600);}
+document.querySelectorAll('nav a').forEach(function(a){if(a.dataset.page==='ips')a.className='on';});
+</script>
+"""
+    cutoff = (datetime.now() - timedelta(minutes=ONLINE_MINUTES)).strftime(TIME_FMT)
+    terminals = []
+    for r in qall('SELECT mac, ip, sysrel, contact, cell, last_seen FROM machines '
+                  'ORDER BY last_seen DESC'):
+        rules, updated_at = _ip_rules_of(r['mac'])
+        terminals.append({'mac': r['mac'], 'ip': r['ip'], 'sysrel': r['sysrel'],
+                          'contact': r['contact'], 'cell': r['cell'],
+                          'online': r['last_seen'] >= cutoff,
+                          'rules': rules, 'rules_at': updated_at})
+    log = [dict(r) for r in qall('SELECT * FROM ip_commands ORDER BY id DESC LIMIT 30')]
+    body = render_template_string(body_tpl, terminals=terminals, log=log,
+                                  online_min=ONLINE_MINUTES)
+    return page(body, 'ips', 'IP 管控')
 
 
 @app.route('/updates')

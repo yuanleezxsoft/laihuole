@@ -13,7 +13,9 @@ FWP_ACTION_BLOCK 筛选器，按本地端口 + 方向（入站/出站）+ 协议
 import ctypes
 import ctypes.wintypes as wt
 import hashlib
+import ipaddress
 import os
+import socket
 import uuid
 
 # ---------------- 常量（Windows SDK fwpmu.h / fwptypes.h 精确值）----------------
@@ -24,12 +26,15 @@ FWP_MATCH_EQUAL = 0
 FWP_EMPTY = 0
 FWP_UINT8 = 1
 FWP_UINT16 = 2
+FWP_UINT32 = 3
+FWP_BYTE_ARRAY16_TYPE = 11  # SDK fwptypes.h: FWP_DOUBLE(10)+1
 IPPROTO_TCP = 6
 IPPROTO_UDP = 17
 
 # 本模块筛选器统一标识，便于精确枚举/解封，避免误伤其他规则
 PROVIDER_NAME = 'YuanLi Port Guard'
 DISPLAY_PREFIX = 'YL-PORT-'
+DISPLAY_PREFIX_IP = 'YL-IP-'   # IP 封禁规则单独前缀，与端口规则互不干扰
 GUID_PROVIDER = uuid.UUID('D8F2A1C4-6B3E-4A7D-9C51-2E4B8F0A6D13')
 
 
@@ -40,9 +45,9 @@ def _g(s):
                 (ctypes.c_ubyte * 8)(*u.bytes[8:]))
 
 
-def _det_guid(tag):
+def _det_guid(tag, prefix=DISPLAY_PREFIX):
     """由规则标签派生确定性 GUID，保证同一规则幂等、可精确定位删除。"""
-    return _g(str(uuid.UUID(bytes=hashlib.md5((DISPLAY_PREFIX + tag).encode()).digest())))
+    return _g(str(uuid.UUID(bytes=hashlib.md5((prefix + tag).encode()).digest())))
 
 
 # ---------------- ctypes 结构 ----------------
@@ -53,11 +58,16 @@ class GUID(ctypes.Structure):
                 ('Data4', ctypes.c_ubyte * 8)]
 
 
+class FWP_BYTE_ARRAY16(ctypes.Structure):
+    _fields_ = [('byteArray16', ctypes.c_ubyte * 16)]
+
+
 class FWP_VALUE_UNION(ctypes.Union):
     _fields_ = [('uint8', ctypes.c_uint8),
                 ('uint16', ctypes.c_uint16),
                 ('uint32', ctypes.c_uint32),
                 ('uint64', ctypes.POINTER(ctypes.c_uint64)),
+                ('byteArray16', ctypes.POINTER(FWP_BYTE_ARRAY16)),
                 ('ptr', ctypes.c_void_p)]
 
 
@@ -121,6 +131,7 @@ LAYER_CONNECT_V6 = _g('4A72393B-319F-44BC-84C3-BA54DCB3B6B4')  # 出站 IPv6
 COND_IP_LOCAL_PORT = _g('0C1BA1AF-5765-453F-AF22-A8F791AC775B')
 COND_IP_REMOTE_PORT = _g('C35A604D-D22B-4E1A-91B4-68F674EE674B')
 COND_IP_PROTOCOL = _g('3971EF2B-623E-4F9A-8CB1-6E79B806B9A7')
+COND_IP_REMOTE_ADDRESS = _g('B235AE9A-1D64-49B8-A44C-5FF3D9095045')  # 远端 IP（SDK um/fwpmu.h）
 SUBLAYER_UNIVERSAL = _g('EEBECC03-CED4-4380-819A-2734397B2B74')
 G_PROVIDER = _g(str(GUID_PROVIDER))
 
@@ -379,6 +390,215 @@ def list_rules():
         return True, rules
     finally:
         _close(ctx)
+
+
+# ---------------- 按远端 IP 封禁（出站 CONNECT / 入站 RECV_ACCEPT）----------------
+def _ip_targets(ip, direction, proto):
+    """返回该 IP 规则对应的 (layer, addr_type, addr_val, port_field, protocol, tag)。
+    addr_type/addr_val: IPv4 用 FWP_UINT32 + 网络字节序整数；IPv6 用 FWP_BYTE_ARRAY16_TYPE + 16 字节。
+    tag 格式：ip|direction|proto|v4/v6（与端口规则前缀不同，互不干扰）。"""
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return None
+    v6 = (addr.version == 6)
+    layer_recv = LAYER_RECV_V6 if v6 else LAYER_RECV_V4
+    layer_conn = LAYER_CONNECT_V6 if v6 else LAYER_CONNECT_V4
+    if v6:
+        addr_type = FWP_BYTE_ARRAY16_TYPE
+        addr_val = (ctypes.c_ubyte * 16)(*addr.packed)
+    else:
+        addr_type = FWP_UINT32
+        addr_val = int.from_bytes(addr.packed, 'big')  # 网络字节序 32 位整数
+    protocol = {'tcp': IPPROTO_TCP, 'udp': IPPROTO_UDP}.get(proto)
+    ip_s = addr.compressed
+    ipv = 'v6' if v6 else 'v4'
+    out = []
+    if direction in ('in', 'both'):
+        out.append((layer_recv, addr_type, addr_val, COND_IP_REMOTE_ADDRESS,
+                    protocol, '%s|in|%s|%s' % (ip_s, proto, ipv)))
+    if direction in ('out', 'both'):
+        out.append((layer_conn, addr_type, addr_val, COND_IP_REMOTE_ADDRESS,
+                    protocol, '%s|out|%s|%s' % (ip_s, proto, ipv)))
+    return out
+
+
+def _make_ip_filter(tag, layer, addr_type, addr_val, field_key, protocol):
+    """构造按远端 IP 阻断的 FWPM_FILTER0。"""
+    conds = (FWPM_FILTER_CONDITION0 * 2)()
+    c = conds[0]
+    c.fieldKey = field_key
+    c.matchType = FWP_MATCH_EQUAL
+    c.conditionValue.type = addr_type
+    if addr_type == FWP_BYTE_ARRAY16_TYPE:
+        c.conditionValue.value.byteArray16 = ctypes.cast(
+            ctypes.byref(addr_val), ctypes.POINTER(FWP_BYTE_ARRAY16))
+    else:
+        c.conditionValue.value.uint32 = addr_val
+    n = 1
+    if protocol is not None:
+        c = conds[n]
+        c.fieldKey = COND_IP_PROTOCOL
+        c.matchType = FWP_MATCH_EQUAL
+        c.conditionValue.type = FWP_UINT8
+        c.conditionValue.value.uint8 = protocol
+        n += 1
+
+    f = FWPM_FILTER0()
+    f.filterKey = _det_guid(tag, DISPLAY_PREFIX_IP)
+    f.displayData.name = DISPLAY_PREFIX_IP + tag
+    f.displayData.description = PROVIDER_NAME
+    f.flags = FWPM_FILTER_FLAG_PERSISTENT
+    f.layerKey = layer
+    f.subLayerKey = SUBLAYER_UNIVERSAL
+    f.weight.type = FWP_UINT8
+    f.weight.value.uint8 = 15
+    f.numFilterConditions = n
+    f.filterCondition = conds
+    f.action.type = FWP_ACTION_BLOCK
+    return f, conds, addr_val
+
+
+def block_ip(ip, direction='out', proto='any'):
+    """阻止与指定远端 IP 的网络流量。direction: in/out/both；proto: tcp/udp/any。
+    出站时远端 IP = 目标服务器；入站时远端 IP = 来源主机。返回 (ok, msg)。"""
+    targets = _ip_targets(str(ip or '').strip(), direction, proto)
+    if not targets:
+        return False, 'IP 地址无效'
+    if direction not in ('in', 'out', 'both') or proto not in ('tcp', 'udp', 'any'):
+        return False, '方向或协议无效'
+    ctx, err = _open()
+    if err:
+        return False, err
+    try:
+        dll, h = ctx
+        ok_cnt = 0
+        for layer, addr_type, addr_val, field_key, protocol, tag in targets:
+            key = _det_guid(tag, DISPLAY_PREFIX_IP)
+            dll.FwpmFilterDeleteByKey0(h, ctypes.byref(key))
+            f, conds, keep = _make_ip_filter(tag, layer, addr_type, addr_val,
+                                             field_key, protocol)
+            rc = dll.FwpmFilterAdd0(h, ctypes.byref(f), None, None)
+            if rc != 0:
+                return False, '添加 IP 筛选器失败(0x%x)' % rc
+            ok_cnt += 1
+        return True, '已封禁 IP %s（%s / %s，%d 条筛选器）' % (
+            targets[0][5].split('|')[0], direction, proto, ok_cnt)
+    finally:
+        _close(ctx)
+
+
+def _enum_ip_entries(dll, h):
+    """枚举本模块 IP 筛选器，返回 [(tag, filterKey, det_guid)]。"""
+    enum_h = ctypes.c_void_p()
+    rc = dll.FwpmFilterCreateEnumHandle0(h, None, ctypes.byref(enum_h))
+    if rc != 0:
+        return None, '枚举筛选器失败(0x%x)' % rc
+    found = []
+    try:
+        while True:
+            entries = ctypes.POINTER(ctypes.POINTER(FWPM_FILTER0))()
+            cnt = ctypes.c_uint32()
+            rc = dll.FwpmFilterEnum0(h, enum_h, 100, ctypes.byref(entries), ctypes.byref(cnt))
+            if rc != 0 or cnt.value == 0:
+                break
+            for i in range(cnt.value):
+                f = entries[i].contents
+                name = f.displayData.name or ''
+                if not name.startswith(DISPLAY_PREFIX_IP):
+                    continue
+                tag = name[len(DISPLAY_PREFIX_IP):]
+                parts = tag.split('|')
+                if len(parts) != 4:
+                    continue
+                found.append((tag, f.filterKey, _det_guid(tag, DISPLAY_PREFIX_IP)))
+            dll.FwpmFreeMemory0(ctypes.cast(ctypes.byref(entries), ctypes.c_void_p))
+            if cnt.value < 100:
+                break
+    finally:
+        dll.FwpmFilterDestroyEnumHandle0(h, enum_h)
+    return found, None
+
+
+def unblock_ip(ip=None, direction=None, proto=None):
+    """解封 IP。不传 ip 则解封本模块全部 IP 规则；both/all/any 视为不限。"""
+    if direction in ('all', 'both', '', None):
+        direction = None
+    if proto in ('all', 'any', '', None):
+        proto = None
+    norm_ip = None
+    if ip is not None:
+        try:
+            norm_ip = ipaddress.ip_address(str(ip).strip()).compressed
+        except ValueError:
+            return False, 'IP 地址无效'
+    ctx, err = _open()
+    if err:
+        return False, err
+    try:
+        dll, h = ctx
+        found, err = _enum_ip_entries(dll, h)
+        if err:
+            return False, err
+        keys = []
+        for tag, fkey, dkey in found:
+            ip_s, d_s, pr_s, _ipv = tag.split('|')
+            if norm_ip is not None and ip_s != norm_ip:
+                continue
+            if direction is not None and d_s != direction:
+                continue
+            if proto is not None and pr_s != proto:
+                continue
+            keys.append((fkey, dkey))
+        removed, last_err = 0, 0
+        for key, det_key in keys:
+            rc = dll.FwpmFilterDeleteByKey0(h, ctypes.byref(key))
+            if rc != 0:
+                rc = dll.FwpmFilterDeleteByKey0(h, ctypes.byref(det_key))
+            if rc == 0:
+                removed += 1
+            else:
+                last_err = rc
+        if removed:
+            return True, '已解封 %d 条 IP 筛选器' % removed
+        if last_err:
+            return False, '解封失败(0x%x)' % last_err
+        return True, '已解封 0 条 IP 筛选器（无匹配规则）'
+    finally:
+        _close(ctx)
+
+
+def list_ip_rules():
+    """查看本模块当前真实生效的 IP 封禁规则（去重）。"""
+    ctx, err = _open()
+    if err:
+        return False, err
+    try:
+        dll, h = ctx
+        found, err = _enum_ip_entries(dll, h)
+        if err:
+            return False, err
+        seen = set()
+        for tag, _fkey, _dkey in found:
+            ip_s, d_s, pr_s, _ipv = tag.split('|')
+            seen.add((ip_s, d_s, pr_s))
+        rules = [{'ip': ip_s, 'direction': d, 'proto': pr}
+                 for ip_s, d, pr in sorted(seen)]
+        return True, rules
+    finally:
+        _close(ctx)
+
+
+def apply_ip_command(action, ip=None, direction='out', proto='any'):
+    """执行一条来自服务端的 IP 指令：action=block/unblock/list。"""
+    act = (action or '').strip().lower()
+    if act == 'list':
+        return list_ip_rules()
+    if act == 'block':
+        return block_ip(ip, direction, proto)
+    if act == 'unblock':
+        return unblock_ip(ip, direction, proto)
+    return False, '未知指令：%s' % action
 
 
 def apply_command(action, port=None, direction='both', proto='any'):
