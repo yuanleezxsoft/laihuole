@@ -8,7 +8,7 @@
    GET  /scopes        故障类型列表 [{scope, phones}]
    POST /api/help      提交报修（含 base64 截图）→ {msg:'成功', _id, at}
    GET  /poll/<mac>    报修人拉取处理结果 [{_id, ack, rat}]
-2. 工单提示音 notify.exe —— JSON 接口（/api/login、/api/tickets ...）
+2. 工单管理 工单管理.exe —— JSON 接口（/api/login、/api/tickets ...）
 3. 网页管理后台 —— 工单看板、工程师管理、支持范围、终端列表、归档查询
 
 运行：python server.py [端口]   默认 8080
@@ -51,9 +51,8 @@ os.makedirs(UPDATES_DIR, exist_ok=True)
 
 # 每个客户端：key -> 配置文件名 / exe 文件名（用于生成更新包地址）
 UPDATE_CLIENTS = {
-    'notify':       {'label': '管理端（工单提示音）', 'exe': '工单提示音.exe'},
-    'bdhelp':       {'label': '报修端（bdhelp）', 'exe': 'bdhelp.exe'},
-    'bdhelp_win7':  {'label': '报修端 Win7 版', 'exe': 'bdhelp_win7.exe'},
+    'notify':       {'label': '管理端（工单管理）', 'exe': '工单管理.exe'},
+    'bdhelp_win7':  {'label': '报修端（Win7 版，兼容 Win10/Win11）', 'exe': 'bdhelp_win7.exe'},
 }
 
 DEFAULT_PORT = 8080
@@ -578,7 +577,7 @@ def api_poll(mac):
 
 
 # =================================================================
-# 二、notify.exe JSON 接口
+# 二、工单管理.exe JSON 接口
 # =================================================================
 @app.route('/api/login', methods=['POST'])
 def api_login():

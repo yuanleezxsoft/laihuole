@@ -7,7 +7,7 @@
   stage()  -> 下载到程序目录 .update_dl/，校验 SHA256，写更新器任务文件
   launch() -> 以独立进程拉起 updater.exe，随后主程序退出完成替换
 
-服务端只需要客户端传 client（notify / bdhelp / bdhelp_win7）和当前版本号。
+服务端只需要客户端传 client（notify / bdhelp_win7）和当前版本号。
 """
 import hashlib
 import json

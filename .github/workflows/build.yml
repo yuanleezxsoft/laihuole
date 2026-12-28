@@ -8,7 +8,6 @@ on:
       - 'build_ci.py'
       - 'notify/**'
       - 'server/**'
-      - 'cailaixiu/**'
       - '.github/workflows/build.yml'
 
 jobs:

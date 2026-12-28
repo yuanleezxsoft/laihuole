@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""宝东报修 - 工单提示音 注册机（管理员专用，请妥善保管，勿外发）。
+"""宝东报修 - 工单管理 注册机（管理员专用，请妥善保管，勿外发）。
 
 输入客户提供的机器码，用内置私钥签发注册码。
 注册码与机器码一一对应，换机器无效。
@@ -31,13 +31,13 @@ def make_code(machine):
 class Keygen:
     def __init__(self, root):
         self.root = root
-        root.title('工单提示音 - 注册机（管理员专用）')
+        root.title('工单管理 - 注册机（管理员专用）')
         root.geometry('620x460')
         root.resizable(False, False)
         frm = ttk.Frame(root, padding=14)
         frm.pack(fill=tk.BOTH, expand=True)
 
-        ttk.Label(frm, text='工单提示音 注册机', font=('Microsoft YaHei', 15, 'bold')).pack(anchor=tk.W)
+        ttk.Label(frm, text='工单管理 注册机', font=('Microsoft YaHei', 15, 'bold')).pack(anchor=tk.W)
         ttk.Label(frm, text='输入客户机器码 → 生成注册码 → 发给客户在主程序里注册',
                   foreground='gray').pack(anchor=tk.W, pady=(2, 12))
 

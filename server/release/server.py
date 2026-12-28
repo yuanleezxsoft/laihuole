@@ -8,7 +8,7 @@
    GET  /scopes        故障类型列表 [{scope, phones}]
    POST /api/help      提交报修（含 base64 截图）→ {msg:'成功', _id, at}
    GET  /poll/<mac>    报修人拉取处理结果 [{_id, ack, rat}]
-2. 工单提示音 notify.exe —— JSON 接口（/api/login、/api/tickets ...）
+2. 工单管理 工单管理.exe —— JSON 接口（/api/login、/api/tickets ...）
 3. 网页管理后台 —— 工单看板、工程师管理、支持范围、终端列表、归档查询
 
 运行：python server.py [端口]   默认 8080
@@ -364,7 +364,7 @@ def api_poll(mac):
 
 
 # =================================================================
-# 二、notify.exe JSON 接口
+# 二、工单管理.exe JSON 接口
 # =================================================================
 @app.route('/api/login', methods=['POST'])
 def api_login():

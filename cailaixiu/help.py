@@ -25,10 +25,9 @@ try:
 except ImportError:
   auto_up = None
 
-# 标准版 / Win7 版共用本源码，按 exe 文件名区分更新通道
+# 报修端只发布 Win7 版（兼容 Win7/Win10/Win11），统一走 bdhelp_win7 更新通道
 def update_client_key():
-  name = os.path.basename(sys.executable if getattr(sys, 'frozen', False) else sys.argv[0]).lower()
-  return 'bdhelp_win7' if 'win7' in name else 'bdhelp'
+  return 'bdhelp_win7'
 
 # 后台准备好更新任务后放到这里，主循环在空闲时执行（不打断正在报修的用户）
 PENDING_UPDATE = {'task': None, 'info': None}

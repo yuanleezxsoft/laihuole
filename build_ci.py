@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
-"""GitHub Actions 云端编译驱动：PyInstaller 打包三端 Windows exe。
+"""GitHub Actions 云端编译驱动：PyInstaller 打包 Windows exe。
 由 .github/workflows/build.yml 在 windows runner 上调用。
+报修端只保留 Win7 版，由 build_ci_win7.py / build-win7.yml 单独编译。
 """
 import os
 import shutil
@@ -47,14 +48,14 @@ notify_dir = os.path.join(ROOT, 'notify')
 run(PYI + SEARCH_PATH + [
     '--hidden-import', 'autoupdate',
     '--onefile', '--noconsole', '--clean', '--noconfirm',
-    '--name', '工单提示音',
+    '--name', '工单管理',
     '--icon', 'app.ico',
     '--add-data', 'notify.wav;.',
     '--add-data', 'yuanli-badge-gold-full-transparent.png;.',
     '--add-data', 'app.ico;.',
     'notify.py',
 ], notify_dir)
-collect('notify', '工单提示音')
+collect('notify', '工单管理')
 
 # ---------- 2. 服务端 server ----------
 server_dir = os.path.join(ROOT, 'server')
@@ -69,30 +70,7 @@ run(PYI + [
 ], server_dir)
 collect('server', '工单服务端')
 
-# ---------- 3. 报修端 cailaixiu ----------
-repair_dir = os.path.join(ROOT, 'cailaixiu')
-# 报修端源码目录缺 app.ico，从 notify 复制一份供图标/窗口使用
-ico_src = os.path.join(notify_dir, 'app.ico')
-ico_dst = os.path.join(repair_dir, 'app.ico')
-if not os.path.isfile(ico_dst):
-    shutil.copy2(ico_src, ico_dst)
-run(PYI + SEARCH_PATH + [
-    '--hidden-import', 'autoupdate',
-    '--onefile', '--noconsole', '--clean', '--noconfirm',
-    '--name', 'bdhelp',
-    '--icon', 'app.ico',
-    '--add-data', 'app.ico;.',
-    '--add-data', 'config.ini;.',
-    '--hidden-import', 'PySimpleGUI',
-    '--hidden-import', 'peewee',
-    '--hidden-import', 'PIL',
-    '--hidden-import', 'telnet_srv',
-    '--hidden-import', 'wfp_port',
-    'help.py',
-], repair_dir)
-collect('cailaixiu', 'bdhelp')
-
-# ---------- 4. 通用独立更新器 updater.exe（纯标准库） ----------
+# ---------- 3. 通用独立更新器 updater.exe（纯标准库） ----------
 updater_dir = os.path.join(ROOT, 'updater')
 run(PYI + SEARCH_PATH + [
     '--hidden-import', 'autoupdate',
