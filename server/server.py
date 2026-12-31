@@ -369,6 +369,23 @@ def touch_machine(mac, ip='', **fields):
     db().commit()
 
 
+def touch_heartbeat(mac, ip=''):
+    """管控轮询心跳：刷新 machines.last_seen，使「在线」与能否下发管控指令一致。
+    60 秒内且 IP 未变时跳过写库，避免每台终端每 5 秒多次 UPDATE。"""
+    if not mac:
+        return
+    ip = ip or ''
+    row = q1('SELECT ip, last_seen FROM machines WHERE mac=?', (mac,))
+    if row and (row['ip'] or '') == ip and row['last_seen']:
+        try:
+            delta = (datetime.now() - datetime.strptime(row['last_seen'], TIME_FMT)).total_seconds()
+            if 0 <= delta < 60:
+                return
+        except Exception:
+            pass
+    touch_machine(mac, ip=ip)
+
+
 def row_to_user(r):
     return {'id': r['id'], 'username': r['username'], 'name': r['name'],
             'mobile': r['mobile'], 'ext': r['ext'], 'tags': jload(r['tags'], []),
@@ -1248,6 +1265,7 @@ def api_usb_pending(mac):
     mac = parse_mac(mac)
     if not mac:
         return jsonify(cmd=None)
+    touch_heartbeat(mac, request.remote_addr or '')
     cutoff = (datetime.now() - timedelta(minutes=5)).strftime(TIME_FMT)
     r = q1("SELECT * FROM usb_commands WHERE mac=? AND "
            "(status='pending' OR (status='sent' AND created_at<=?)) "
@@ -1372,6 +1390,7 @@ def api_port_pending(mac):
     mac = parse_mac(mac)
     if not mac:
         return jsonify(cmd=None)
+    touch_heartbeat(mac, request.remote_addr or '')
     cutoff = (datetime.now() - timedelta(minutes=5)).strftime(TIME_FMT)
     r = q1("SELECT * FROM port_commands WHERE mac=? AND "
            "(status='pending' OR (status='sent' AND created_at<=?)) "
@@ -1529,6 +1548,7 @@ def api_ip_pending(mac):
     mac = parse_mac(mac)
     if not mac:
         return jsonify(cmd=None)
+    touch_heartbeat(mac, request.remote_addr or '')
     cutoff = (datetime.now() - timedelta(minutes=5)).strftime(TIME_FMT)
     r = q1("SELECT * FROM ip_commands WHERE mac=? AND "
            "(status='pending' OR (status='sent' AND created_at<=?)) "
