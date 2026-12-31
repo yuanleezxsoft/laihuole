@@ -19,7 +19,7 @@ import time
 import subprocess
 
 # ---- 自动更新（发布新版本时改 APP_VERSION 并重新编译）----
-APP_VERSION = '1.0.0'
+APP_VERSION = '1.0.1'
 try:
   import autoupdate as auto_up
 except ImportError:
@@ -698,10 +698,11 @@ def Launcher():
   cell = ''
   ip_text = '本机IP: ' + (local_ip if local_ip else '未获取')
   rid_float_text = '远程ID: ' + (rustdesk_id if rustdesk_id else '未检测到')
-  layout = [  [sg.Text('宝东', size=(4,1), justification='center', auto_size_text=True, text_color='white'), 
-            sg.Button('报修', key='-HELP-', focus=False, size=(4,1), button_color=('black', '#7CFC00'))],
-            [sg.Text(rid_float_text, auto_size_text=True, text_color='yellow', font=('Verdana', 9))],
-            [sg.Text(ip_text, auto_size_text=True, text_color='yellow', font=('Verdana', 9))] ]
+  # 界面只显示「远程ID」与「本机IP」两行；原有报修按钮设为隐藏但保留 key，
+  # 使 -HELP- 事件、待确认工单闪烁提示及全部后台功能逻辑完全不变
+  layout = [  [sg.Text(rid_float_text, auto_size_text=True, text_color='yellow', font=('Verdana', 9))],
+              [sg.Text(ip_text, auto_size_text=True, text_color='yellow', font=('Verdana', 9))],
+              [sg.Button('', key='-HELP-', visible=False, focus=False, size=(1,1))] ]
   window = sg.Window('宝东信息报修', layout,
                      location=(max_width,100),
                      no_titlebar=True,
